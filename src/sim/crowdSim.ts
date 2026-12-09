@@ -594,8 +594,8 @@ export class CrowdSimulation {
       sy = useE2 ? 8.4 + this.rand() * 1.4 : 38.2 + this.rand() * 1.4;
     } else {
       const door = portal === 'consulat' ? this.floorplan.doors[0] : this.floorplan.doors[1];
-      sx = door.x + (this.rand() - 0.5) * (door.width - 0.8);
-      sy = door.side === 'north' ? 0.8 + this.rand() * 0.8 : this.floorplan.height - 1.6 + this.rand() * 0.8;
+      sx = door.x + (this.rand() - 0.5) * (door.width + 0.6);
+      sy = door.side === 'north' ? 0.6 + this.rand() * 1.8 : this.floorplan.height - 2.4 + this.rand() * 1.8;
     }
 
     const zone = this.pickWeightedZone(sample);
@@ -606,7 +606,7 @@ export class CrowdSimulation {
     this.prevX[i] = sx;
     this.prevY[i] = sy;
     this.vx[i] = 0;
-    this.vy[i] = 0;
+    this.vy[i] = portal === 'consulat' ? 3.2 : portal === 'place_neuve' ? -3.2 : 0;
     this.state[i] = 1;
     this.speedScale[i] = 0.82 + this.rand() * 0.38;
     this.speedRatio[i] = 1;
@@ -842,8 +842,8 @@ export class CrowdSimulation {
   step(dt: number, sample: MacroSample, params: SimParams = DEFAULT_SIM_PARAMS): void {
     const frameDt = Math.min(0.05, Math.max(0.004, dt));
     const speedRatioLog = Math.log2(Math.max(1, params.speedMultiplier / 180));
-    const transportScale = 1 + speedRatioLog * 0.32;
-    const subSteps = transportScale > 2.2 ? 3 : transportScale > 1.45 ? 2 : 1;
+    const transportScale = 1 + speedRatioLog * 0.56;
+    const subSteps = transportScale > 3.2 ? 4 : transportScale > 2.2 ? 3 : transportScale > 1.45 ? 2 : 1;
     const subDt = (frameDt * transportScale) / subSteps;
 
     for (let i = 0; i < MAX_AGENTS; i++) {
@@ -906,13 +906,16 @@ export class CrowdSimulation {
     }
 
     // 2. Hydraulic External Pressure Reservoirs + Entrance Resistance
-    const targetCount = Math.min(MAX_AGENTS, Math.round(sample.stock * 1.85 * params.exaggeration));
+    const app = this.agentsPerPerson(params);
+    const targetCount = Math.min(MAX_AGENTS, Math.round(sample.stock * app));
     const shouldDrain = active > targetCount * 1.12 + 30;
+    const timelapseBoost = 1 + Math.max(0, transportScale - 1) * 0.9;
 
     // Feed external reservoirs from macro demand (Consulat & Place Neuve)
-    const demandScale = dt * 1.65 * params.exaggeration;
-    this.extQueueConsulat = Math.min(180, this.extQueueConsulat + sample.inflowConsulat * demandScale);
-    this.extQueuePlaceNeuve = Math.min(180, this.extQueuePlaceNeuve + sample.inflowPlaceNeuve * demandScale);
+    const demandScale = dt * 2.2 * params.exaggeration * timelapseBoost;
+    const extQueueCap = 140 * app;
+    this.extQueueConsulat = Math.min(extQueueCap, this.extQueueConsulat + sample.inflowConsulat * demandScale);
+    this.extQueuePlaceNeuve = Math.min(extQueueCap, this.extQueuePlaceNeuve + sample.inflowPlaceNeuve * demandScale);
 
     // Natural balking/evaporation when demand is very low (e.g. closing time)
     if (sample.inflow < 2.0) {
@@ -920,21 +923,23 @@ export class CrowdSimulation {
       this.extQueuePlaceNeuve *= Math.max(0, 1 - dt * 0.9);
     }
 
-    // Measure interior back-pressure right behind each door
-    const rhoConsulat = this.measureDoorBackPressure(
-      this.floorplan.doors[0].x,
-      this.floorplan.doors[0].y,
-      true,
-    );
-    const rhoPlaceNeuve = this.measureDoorBackPressure(
-      this.floorplan.doors[1].x,
-      this.floorplan.doors[1].y,
-      false,
-    );
+    // Measure interior physical back-pressure (p/m²) right behind each door
+    const rhoConsulat =
+      this.measureDoorBackPressure(
+        this.floorplan.doors[0].x,
+        this.floorplan.doors[0].y,
+        true,
+      ) / app;
+    const rhoPlaceNeuve =
+      this.measureDoorBackPressure(
+        this.floorplan.doors[1].x,
+        this.floorplan.doors[1].y,
+        false,
+      ) / app;
 
-    const doorMaxRate = 26 * params.doorConductance * params.exaggeration; // agents/visual-sec
-    const conductanceConsulat = doorMaxRate / (1 + 0.55 * Math.pow(rhoConsulat, 1.35));
-    const conductancePlaceNeuve = doorMaxRate / (1 + 0.55 * Math.pow(rhoPlaceNeuve, 1.35));
+    const doorMaxRate = 40 * params.doorConductance * params.exaggeration * timelapseBoost; // agents/visual-sec
+    const conductanceConsulat = doorMaxRate / (1 + 0.18 * Math.pow(rhoConsulat, 1.15));
+    const conductancePlaceNeuve = doorMaxRate / (1 + 0.18 * Math.pow(rhoPlaceNeuve, 1.15));
 
     // If tent is below target stock, accumulate fractional hydraulic door flow + stair arrivals
     if (active < targetCount) {
@@ -1009,9 +1014,11 @@ export class CrowdSimulation {
     // 3. Step all agents
     const baseWalkSpeed = 4.6 * (0.78 + 0.22 * params.exaggeration);
     const flockW = params.flockingStrength;
-    const sepRadius = 1.15;
+    // Scale visual separation radius inversely with sqrt(exaggeration) so visual density
+    // doesn't inflate physical floor-space requirements or deadlock entrances/benches
+    const sepRadius = 1.05 / Math.sqrt(Math.max(1, params.exaggeration));
     const sepRadiusSq = sepRadius * sepRadius;
-    const alignRadiusSq = 2.25 * 2.25;
+    const alignRadiusSq = 2.1 * 2.1;
 
     let speedRatioSum = 0;
     let walkingCount = 0;
@@ -1206,7 +1213,9 @@ export class CrowdSimulation {
             if (nx < 0 || nx >= dCols) continue;
             let j = cellHead[rowOff + nx];
             while (j !== -1 && checked < 14) {
-              if (j !== i) {
+              // Only separate/align against other walking agents (seated/queued agents
+              // must not form a repulsive force field blocking bench seats or stand counters)
+              if (j !== i && this.state[j] === 1) {
                 const rx = x0 - this.x[j];
                 const ry = y0 - this.y[j];
                 const d2 = rx * rx + ry * ry;
@@ -1257,10 +1266,12 @@ export class CrowdSimulation {
         }
       }
 
+      // Attenuate separation near own target so walkers dock cleanly into seats/counters
+      const approachScale = distToTarget < 2.4 ? Math.max(0.15, distToTarget / 2.4) : 1.0;
       const curvePhase = this.phase[i] + this.simClockSec * 0.85;
-      const sway = Math.sin(curvePhase) * 0.14 * flockW;
-      steerX += -dirY * sway + sepX * 0.56 * flockW;
-      steerY += dirX * sway + sepY * 0.56 * flockW;
+      const sway = Math.sin(curvePhase) * 0.14 * flockW * approachScale;
+      steerX += -dirY * sway + sepX * 0.48 * flockW * approachScale;
+      steerY += dirX * sway + sepY * 0.48 * flockW * approachScale;
 
       const sLen = Math.hypot(steerX, steerY);
       if (sLen > 1e-4) {
@@ -1269,8 +1280,8 @@ export class CrowdSimulation {
       }
 
       const localCount = dens[cell];
-      const rho = localCount / Math.max(0.8, 1.35 * params.exaggeration);
-      const congestionFactor = Math.max(0.20, 1 / (1 + 0.14 * Math.pow(rho, 1.35)));
+      const rho = localCount / app;
+      const congestionFactor = Math.max(0.36, 1 / (1 + 0.09 * Math.pow(rho, 1.25)));
 
       const desiredSpeed = baseWalkSpeed * this.speedScale[i] * congestionFactor;
       const tvx = steerX * desiredSpeed;
@@ -1378,7 +1389,7 @@ export class CrowdSimulation {
 
     // 4. Update smoothed density & Helbing crowd pressure heatmaps
     const smoothAlpha = Math.min(1, dt * 2.2);
-    const scaleNorm = Math.max(0.8, 1.35 * params.exaggeration);
+    const scaleNorm = app;
     let maxRawDens = 0;
     let peakPressure = 0;
 

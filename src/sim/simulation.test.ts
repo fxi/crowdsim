@@ -471,4 +471,43 @@ describe('CrowdSimulation (Boids + Helbing Pressure)', () => {
     // Previously collapsed to ~5% because walkers got stuck against intervening benches
     expect(sim.metrics.benchFillPct).toBeGreaterThanOrEqual(15);
   });
+
+  it('fills benches and stands realistically during 20s timelapse Sunday peak', () => {
+    const tl = buildEscaladeTimeline();
+    const fp = createFloorplan('reference');
+    const fields = buildFlowFields(fp);
+    const sim = new CrowdSimulation(fp, fields);
+
+    const params = {
+      ...DEFAULT_SIM_PARAMS,
+      exaggeration: 2.2,
+      speedMultiplier: 8640, // 48h in 20s
+    };
+
+    // Start Sunday 08:00 (t = 1920) and advance 3.5 real seconds (210 frames at 60fps -> ~13:30-16:00)
+    let t = 1920;
+    sim.scrubTo(sampleTimelineAt(tl, t), params);
+    let maxBenchPct = 0;
+    let maxTraiteur = 0;
+    let maxBar = 0;
+    let maxServices = 0;
+
+    for (let f = 0; f < 240; f++) {
+      t = (t + ((1 / 60) * params.speedMultiplier) / 60) % TOTAL_MINUTES;
+      const sample = sampleTimelineAt(tl, t);
+      sim.step(1 / 60, sample, params);
+      if (sim.metrics.benchFillPct > maxBenchPct) maxBenchPct = sim.metrics.benchFillPct;
+      const tr = Math.round(sim.getStandFillRatio('traiteur') * 100);
+      const ba = Math.round(sim.getStandFillRatio('bar') * 100);
+      const sv = Math.round(sim.getStandFillRatio('services') * 100);
+      if (tr > maxTraiteur) maxTraiteur = tr;
+      if (ba > maxBar) maxBar = ba;
+      if (sv > maxServices) maxServices = sv;
+    }
+
+    expect(maxBenchPct).toBeGreaterThanOrEqual(45);
+    expect(maxTraiteur).toBeGreaterThanOrEqual(45);
+    expect(maxBar).toBeGreaterThanOrEqual(20);
+    expect(maxServices).toBeGreaterThanOrEqual(55);
+  });
 });
