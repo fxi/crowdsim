@@ -98,7 +98,7 @@ export class CadRenderer {
     pCanvas.height = 12;
     const pCtx = pCanvas.getContext('2d');
     if (!pCtx) return null;
-    pCtx.strokeStyle = 'rgba(255, 255, 255, 0.055)';
+    pCtx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
     pCtx.lineWidth = 1;
     pCtx.beginPath();
     pCtx.moveTo(0, 12);
@@ -125,15 +125,15 @@ export class CadRenderer {
     let boxH: number;
 
     if (aspect === '9:16') {
-      boxX = 48;
-      boxY = 264;
-      boxW = canvasW - 96; // 984
-      boxH = 1040;
-    } else {
       boxX = 44;
-      boxY = 106;
-      boxW = 948;
-      boxH = canvasH - 196; // 704
+      boxY = 330;
+      boxW = canvasW - 88; // 992
+      boxH = 900;
+    } else {
+      boxX = 36;
+      boxY = 128;
+      boxW = 860;
+      boxH = canvasH - 244; // 656
     }
 
     let w = boxW;
@@ -208,11 +208,13 @@ export class CadRenderer {
       ctx.canvas.height = H;
     }
 
+    const isVert = opts.aspect === '9:16';
+
     // 1. Pure black ZARCUBE ground
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, W, H);
 
-    this.drawCornerBrackets(ctx, 20, 20, W - 40, H - 40, 14, 'rgba(255, 255, 255, 0.55)');
+    this.drawCornerBrackets(ctx, 18, 18, W - 36, H - 36, 18, 'rgba(255, 255, 255, 0.55)');
 
     // 2. Compute floorplan viewport
     const vp = this.computePlanViewport(W, H, floorplan, opts.aspect, opts.rotated90);
@@ -248,48 +250,52 @@ export class CadRenderer {
       this.drawFlowVectors(ctx, vp, fields);
     }
 
-    // 7. Crisp 1px monochrome CAD architectural plan overlay (+ capacity fill & entrance pressure)
-    this.drawArchitecture(ctx, vp, floorplan, sim, opts.showCapacity, opts.editMode, opts.hoveredBenchId);
+    // 7. Crisp CAD architectural plan overlay (+ capacity fill & entrance pressure)
+    this.drawArchitecture(
+      ctx,
+      vp,
+      floorplan,
+      sim,
+      opts.showCapacity,
+      opts.editMode,
+      opts.hoveredBenchId,
+      isVert,
+    );
 
-    // 8. ZARCUBE-style uniform mono headers, colormap legend & timeline
-    if (opts.aspect === '9:16') {
-      this.drawHeaderVertical(ctx, W, floorplan, sample);
+    // 8. High-legibility Social HUD: Header + KPIs + Colorbar + Timeline
+    if (isVert) {
+      this.drawHeaderVertical(ctx, W, floorplan, sample, sim);
       this.drawColorbarStrip(
         ctx,
-        { x: 48, y: 1330, w: W - 96, h: 46 },
+        { x: 44, y: 1278, w: W - 88, h: 78 },
         heatmapRenderer,
         opts.heatmapMetric,
         opts.heatmapPalette,
+        true,
       );
-      this.drawTimelineGraph(ctx, { x: 48, y: 1404, w: W - 96, h: 278 }, timeline, sample);
-      this.drawZoneDistribution(ctx, { x: 48, y: 1718, w: W - 96, h: 120 }, sample, sim);
+      this.drawTimelineGraph(
+        ctx,
+        { x: 44, y: 1384, w: W - 88, h: 296 },
+        timeline,
+        sample,
+        true,
+      );
+      // y = 1680..1920 intentionally left clear for Instagram Reels / WhatsApp bottom UI safe zone
     } else {
       this.drawHeaderHorizontal(ctx, W, floorplan, sample);
       this.drawColorbarStrip(
         ctx,
-        { x: vp.x, y: vp.y + vp.h + 24, w: vp.w, h: 40 },
+        { x: 36, y: 822, w: 860, h: 60 },
         heatmapRenderer,
         opts.heatmapMetric,
         opts.heatmapPalette,
+        false,
       );
-      const sx = 1024;
-      const sw = W - sx - 40;
-      this.drawMetricsBoxHorizontal(ctx, { x: sx, y: 106, w: sw, h: 180 }, sample, sim);
-      this.drawTimelineGraph(ctx, { x: sx, y: 312, w: sw, h: 296 }, timeline, sample);
-      this.drawZoneDistribution(ctx, { x: sx, y: 636, w: sw, h: 170 }, sample, sim);
+      const sx = 928;
+      const sw = W - sx - 36;
+      this.drawMetricsBoxHorizontal(ctx, { x: sx, y: 112, w: sw, h: 266 }, sample, sim);
+      this.drawTimelineGraph(ctx, { x: sx, y: 404, w: sw, h: 468 }, timeline, sample, false);
     }
-
-    // Minimal footer
-    ctx.font = `400 11px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
-    ctx.textAlign = 'left';
-    ctx.fillText(
-      `ESCALADEXPO · PARC DES BASTIONS, GENÈVE · RDC ${floorplan.width}×${floorplan.height}m · REPÈRE 2025`,
-      36,
-      H - 28,
-    );
-    ctx.textAlign = 'right';
-    ctx.fillText(opts.aspect === '9:16' ? '1080×1920' : '1600×900', W - 36, H - 28);
   }
 
   private drawCornerBrackets(
@@ -302,7 +308,7 @@ export class CadRenderer {
     color: string,
   ): void {
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.5;
     const x0 = Math.round(x) + 0.5;
     const y0 = Math.round(y) + 0.5;
     const x1 = Math.round(x + w) - 0.5;
@@ -334,7 +340,7 @@ export class CadRenderer {
     ctx.rect(vp.x, vp.y, vp.w, vp.h);
     ctx.clip();
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = 0; x <= vp.worldW; x += 2) {
@@ -351,7 +357,7 @@ export class CadRenderer {
     }
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
     ctx.beginPath();
     for (let x = 0; x <= vp.worldW; x += 10) {
       const [sx0, sy0] = this.worldToScreen(vp, x, 0);
@@ -401,24 +407,15 @@ export class CadRenderer {
     showCapacity: boolean,
     editMode: boolean,
     hoveredBenchId: string | null,
+    isVert: boolean,
   ): void {
     const hatch = this.getHatchPattern(ctx);
     const benchFills = sim.getBenchFillRatios();
 
-    // Outer tent perimeter (1px crisp white)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.lineWidth = 1;
+    // Outer tent perimeter (crisp 1.5px white for H.264 survival)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.80)';
+    ctx.lineWidth = 1.5;
     ctx.strokeRect(vp.x + 0.5, vp.y + 0.5, vp.w - 1, vp.h - 1);
-
-    // Dimension label
-    ctx.font = `400 11px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-    ctx.textAlign = 'right';
-    ctx.fillText(
-      vp.rotated90 ? `${floorplan.height}.0 m` : `${floorplan.width}.0 m`,
-      vp.x + vp.w,
-      vp.y - 8,
-    );
 
     // Structures (+ capacity fill-ratio tint & bottom bar on stands)
     for (const s of floorplan.structures) {
@@ -430,52 +427,93 @@ export class CadRenderer {
       const fillRatio = showCapacity && s.capacityKey ? sim.getStandFillRatio(s.capacityKey) : 0;
 
       if (s.solid) {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.84)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.86)';
         ctx.fillRect(rx, ry, rw, rh);
         if (hatch) {
           ctx.fillStyle = hatch;
           ctx.fillRect(rx, ry, rw, rh);
         }
         if (fillRatio > 0.03) {
-          ctx.fillStyle = fillRatioColor(fillRatio, 0.55);
+          ctx.fillStyle = fillRatioColor(fillRatio, 0.58);
           ctx.fillRect(rx, ry, rw, rh);
           // Bottom fill gauge bar inside stand
-          ctx.fillStyle = fillRatioColor(fillRatio, 1.3);
-          ctx.fillRect(rx + 1, ry + rh - 4, Math.max(2, (rw - 2) * fillRatio), 3);
+          const gaugeH = isVert ? 5 : 4;
+          ctx.fillStyle = fillRatioColor(fillRatio, 1.35);
+          ctx.fillRect(rx + 1, ry + rh - gaugeH - 1, Math.max(3, (rw - 2) * fillRatio), gaugeH);
         }
       }
 
       ctx.save();
       if (s.dashed) {
-        ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.lineWidth = 1;
       } else {
         ctx.strokeStyle =
-          fillRatio > 0.88 ? 'rgba(235, 100, 72, 0.92)' : 'rgba(255, 255, 255, 0.65)';
+          fillRatio > 0.88 ? 'rgba(240, 108, 78, 0.96)' : 'rgba(255, 255, 255, 0.76)';
+        ctx.lineWidth = s.secondary ? 1 : 1.5;
       }
-      ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.restore();
 
+      // Omit micro-labels on secondary/technical blocks (queues, landings, service strips)
+      if (s.secondary) continue;
+
+      const label = s.shortLabel ?? s.label;
+      const pctText = showCapacity && s.capacityKey ? `${Math.round(fillRatio * 100)}%` : '';
+      const baseFont = isVert ? 22 : 18;
+      const minFont = isVert ? 15 : 13;
+
+      ctx.save();
+      ctx.font = `600 ${baseFont}px ${FONT_MONO}`;
+      const horizLabelW = ctx.measureText(label).width;
+      const rotateText = rh > rw * 1.25 && horizLabelW > rw - 14;
+
       const cx = rx + rw * 0.5;
       const cy = ry + rh * 0.5;
-      const minDim = Math.min(rw, rh);
-      const fontSize = minDim < 38 ? 9.5 : 11;
-      ctx.font = `400 ${fontSize}px ${FONT_MONO}`;
-      ctx.fillStyle = s.dashed ? 'rgba(255, 255, 255, 0.48)' : 'rgba(255, 255, 255, 0.88)';
+      ctx.translate(cx, cy);
+      if (rotateText) {
+        ctx.rotate(-Math.PI / 2);
+      }
+
+      const availW = (rotateText ? rh : rw) - 12;
+      const availH = (rotateText ? rw : rh) - 12;
+
+      let fontSize = baseFont;
+      if (horizLabelW > availW && availW > 16) {
+        fontSize = Math.max(minFont, Math.floor(baseFont * (availW / horizLabelW)));
+      }
+
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
-      const pctText =
-        showCapacity && s.capacityKey ? `${Math.round(fillRatio * 100)}%` : '';
+      if (pctText && availH >= fontSize * 2.15) {
+        // Two-line layout: bold name + high-contrast percentage underneath
+        ctx.font = `600 ${fontSize}px ${FONT_MONO}`;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(label, 0, -fontSize * 0.56);
 
-      if (s.sublabel && rh > 34) {
-        ctx.fillText(s.label, cx, cy - 8);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.54)';
-        ctx.fillText(pctText ? `${s.sublabel} · ${pctText}` : s.sublabel, cx, cy + 7);
+        const pctSize = Math.max(minFont, fontSize);
+        ctx.font = `600 ${pctSize}px ${FONT_MONO}`;
+        ctx.fillStyle = fillRatio > 0.85 ? '#FF8F70' : 'rgba(255, 255, 255, 0.86)';
+        ctx.fillText(pctText, 0, fontSize * 0.62);
+      } else if (pctText) {
+        // Single-line compact layout when height is tight
+        const combined = `${label} ${pctText}`;
+        ctx.font = `600 ${fontSize}px ${FONT_MONO}`;
+        const combW = ctx.measureText(combined).width;
+        if (combW > availW && availW > 16) {
+          fontSize = Math.max(minFont, Math.floor(fontSize * (availW / combW)));
+          ctx.font = `600 ${fontSize}px ${FONT_MONO}`;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(combined, 0, 0);
       } else {
-        ctx.fillText(pctText ? `${s.label} ${pctText}` : s.label, cx, cy);
+        ctx.font = `600 ${fontSize}px ${FONT_MONO}`;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(label, 0, 0);
       }
+      ctx.restore();
     }
 
     // Benches (mini-reservoirs with live fill-ratio color ramp)
@@ -492,7 +530,7 @@ export class CadRenderer {
       ctx.save();
       if (!b.active) {
         ctx.setLineDash([3, 3]);
-        ctx.strokeStyle = isHovered ? '#FFFFFF' : 'rgba(255, 255, 255, 0.18)';
+        ctx.strokeStyle = isHovered ? '#FFFFFF' : 'rgba(255, 255, 255, 0.22)';
         ctx.strokeRect(rx, ry, rw, rh);
         ctx.restore();
         return;
@@ -508,13 +546,13 @@ export class CadRenderer {
       ctx.strokeStyle = isHovered
         ? '#FFFFFF'
         : fillRatio > 0.92
-          ? 'rgba(240, 108, 78, 0.95)'
-          : 'rgba(255, 255, 255, 0.48)';
+          ? 'rgba(240, 108, 78, 0.96)'
+          : 'rgba(255, 255, 255, 0.56)';
       ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
 
       if (b.segments > 1) {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
         ctx.beginPath();
         const isVertOnScreen = rh >= rw;
         for (let s = 1; s < b.segments; s++) {
@@ -534,24 +572,8 @@ export class CadRenderer {
       ctx.restore();
     });
 
-    // Info points (i)
-    for (const pt of floorplan.infoPoints) {
-      const [sx, sy] = this.worldToScreen(vp, pt.x, pt.y);
-      ctx.beginPath();
-      ctx.arc(sx, sy, 9, 0, Math.PI * 2);
-      ctx.fillStyle = '#000000';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.font = `400 10px ${FONT_MONO}`;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('i', sx, sy + 0.5);
-    }
-
     // Doors + External Pressure Reservoir Gauges
+    const doorFont = isVert ? 21 : 17;
     for (const d of floorplan.doors) {
       const [sx, sy] = this.worldToScreen(vp, d.x, d.y);
       const halfSpan = (d.width * 0.5) * (vp.w / (vp.rotated90 ? vp.worldH : vp.worldW));
@@ -559,8 +581,9 @@ export class CadRenderer {
         d.id === 'consulat' ? sim.metrics.extPressureConsulat : sim.metrics.extPressurePlaceNeuve;
       const pRatio = Math.min(1, extQ / 120);
 
+      // Clear wall opening
       ctx.strokeStyle = '#000000';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 4;
       ctx.beginPath();
       if (!vp.rotated90) {
         ctx.moveTo(sx - halfSpan, sy);
@@ -571,8 +594,9 @@ export class CadRenderer {
       }
       ctx.stroke();
 
-      ctx.strokeStyle = pRatio > 0.55 ? '#E85A3E' : '#FFFFFF';
-      ctx.lineWidth = 2;
+      // Door threshold bar
+      ctx.strokeStyle = pRatio > 0.55 ? '#F06C4E' : '#FFFFFF';
+      ctx.lineWidth = 3;
       ctx.beginPath();
       if (!vp.rotated90) {
         ctx.moveTo(sx - halfSpan, sy);
@@ -586,9 +610,9 @@ export class CadRenderer {
       // External pressure bar right outside door
       if (showCapacity && !vp.rotated90) {
         const barW = halfSpan * 2;
-        const barH = 5;
-        const barY = d.side === 'north' ? sy - 10 : sy + 5;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+        const barH = 7;
+        const barY = d.side === 'north' ? sy - 13 : sy + 6;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
         ctx.lineWidth = 1;
         ctx.strokeRect(sx - halfSpan + 0.5, barY + 0.5, barW - 1, barH);
         if (pRatio > 0.02) {
@@ -597,18 +621,23 @@ export class CadRenderer {
         }
       }
 
-      ctx.font = `500 10.5px ${FONT_MONO}`;
-      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `600 ${doorFont}px ${FONT_MONO}`;
+      ctx.fillStyle = pRatio > 0.7 ? '#FF8F70' : '#FFFFFF';
       ctx.textBaseline = 'middle';
-      const doorLabel = showCapacity ? `${d.label} [P:${extQ}]` : d.label;
+      const doorLabel = showCapacity && extQ > 0 ? `${d.label} · ${extQ}` : d.label;
+
       if (!vp.rotated90) {
         ctx.textAlign = 'center';
-        const offsetY = d.side === 'north' ? -20 : 20;
+        const offsetY = d.side === 'north' ? (isVert ? -28 : -24) : isVert ? 28 : 24;
         ctx.fillText(doorLabel, sx, sy + offsetY);
       } else {
-        ctx.textAlign = d.side === 'north' ? 'right' : 'left';
-        const offsetX = d.side === 'north' ? -10 : 10;
-        ctx.fillText(doorLabel, sx + offsetX, sy);
+        ctx.save();
+        const offsetX = d.side === 'north' ? -24 : 24;
+        ctx.translate(sx + offsetX, sy);
+        ctx.rotate(-Math.PI / 2);
+        ctx.textAlign = 'center';
+        ctx.fillText(doorLabel, 0, 0);
+        ctx.restore();
       }
     }
 
@@ -629,67 +658,112 @@ export class CadRenderer {
   }
 
   /**
-   * ZARCUBE-inspired uniform monochrome header for 9:16 mobile Reel
+   * High-legibility Social HUD Header + 3 KPI cards for 9:16 mobile / WhatsApp / Reels
    */
   private drawHeaderVertical(
     ctx: CanvasRenderingContext2D,
     W: number,
     floorplan: Floorplan,
     sample: MacroSample,
+    sim: CrowdSimulation,
   ): void {
-    const pad = 48;
+    const pad = 44;
+    const boxW = W - pad * 2;
+    const boxY = 40;
+    const topH = 68;
+    const subH = 46;
+    const kpiH = 132;
+    const totalH = topH + subH + kpiH; // 246 -> bottom at 286
     const clock = formatSimClock(sample.t);
 
-    // Top bar border
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(pad + 0.5, 42.5, W - pad * 2 - 1, 186);
+    // Outer HUD border
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(pad + 0.5, boxY + 0.5, boxW - 1, totalH);
 
-    // Header bar inside box (ZARCUBE style title strip)
+    // Horizontal dividers
+    const ySub = boxY + topH;
+    const yKpi = ySub + subH;
     ctx.beginPath();
-    ctx.moveTo(pad, 84.5);
-    ctx.lineTo(W - pad, 84.5);
+    ctx.moveTo(pad, ySub + 0.5);
+    ctx.lineTo(pad + boxW, ySub + 0.5);
+    ctx.moveTo(pad, yKpi + 0.5);
+    ctx.lineTo(pad + boxW, yKpi + 0.5);
     ctx.stroke();
 
+    // Title (top-left)
     ctx.textAlign = 'left';
-    ctx.font = `500 16px ${FONT_MONO}`;
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 26px ${FONT_MONO}`;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('ESCALADEXPO // TENTE RDC (01)', pad + 18, 69);
+    ctx.fillText('ESCALADEXPO // RDC', pad + 20, boxY + topH * 0.5 + 1);
 
-    // Inverted clock pill on top-right (high legibility on mobile)
+    // Giant inverted clock pill (top-right)
     const clockText = `${clock.dayName}  ${clock.clock}`;
-    ctx.font = `500 16px ${FONT_MONO}`;
-    const pillW = ctx.measureText(clockText).width + 28;
+    ctx.font = `600 34px ${FONT_MONO}`;
+    const pillW = ctx.measureText(clockText).width + 40;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(W - pad - pillW - 1, 43, pillW, 41);
+    ctx.fillRect(pad + boxW - pillW - 1, boxY + 1, pillW, topH - 1);
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
-    ctx.fillText(clockText, W - pad - pillW * 0.5 - 1, 69);
+    ctx.fillText(clockText, pad + boxW - pillW * 0.5 - 1, boxY + topH * 0.5 + 1);
 
-    // Left metadata column
-    const rowY = 114;
-    const lh = 26;
+    // Subtitle strip: Scenario · Active phase
     ctx.textAlign = 'left';
-    ctx.font = `400 14px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-    ctx.fillText('Scénario :', pad + 18, rowY);
-    ctx.fillText('Phase    :', pad + 18, rowY + lh);
-    ctx.fillText('Entrées  :', pad + 18, rowY + lh * 2);
-    ctx.fillText('Stock    :', pad + 18, rowY + lh * 3);
+    ctx.font = `500 20px ${FONT_MONO}`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.fillText(
+      `${floorplan.presetLabel}  ·  ${this.getActiveEventLabel(sample.t)}`,
+      pad + 20,
+      ySub + subH * 0.5 + 1,
+    );
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(floorplan.presetLabel, pad + 124, rowY);
-    ctx.fillText(this.getActiveEventLabel(sample.t), pad + 124, rowY + lh);
-    ctx.fillText(
-      `${fmtNumber(sample.cumulativeDayEntries)} / jour  (+${sample.inflow.toFixed(1)} / -${sample.outflow.toFixed(1)} p/min)`,
-      pad + 124,
-      rowY + lh * 2,
-    );
-    ctx.fillText(
-      `${fmtNumber(sample.stock)} pers. présentes`,
-      pad + 124,
-      rowY + lh * 3,
-    );
+    // 3 Hero KPI columns
+    const colW = boxW / 3;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let c = 1; c <= 2; c++) {
+      const cx = Math.round(pad + colW * c) + 0.5;
+      ctx.moveTo(cx, yKpi);
+      ctx.lineTo(cx, boxY + totalH);
+    }
+    ctx.stroke();
+
+    const kpis: { label: string; value: string; unit?: string; alert?: boolean }[] = [
+      { label: 'STOCK', value: fmtNumber(sample.stock), unit: 'pers.' },
+      {
+        label: 'BANCS',
+        value: `${sim.metrics.benchFillPct}%`,
+        alert: sim.metrics.benchFillPct >= 90,
+      },
+      {
+        label: 'DENSITÉ MAX',
+        value: sim.metrics.maxDensity.toFixed(1),
+        unit: 'p/m²',
+        alert: sim.metrics.maxDensity >= 2.5,
+      },
+    ];
+
+    kpis.forEach((k, idx) => {
+      const kx = pad + idx * colW + 20;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = `500 18px ${FONT_MONO}`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.fillText(k.label, kx, yKpi + 38);
+
+      ctx.font = `600 42px ${FONT_MONO}`;
+      ctx.fillStyle = k.alert ? '#FF8F70' : '#FFFFFF';
+      ctx.fillText(k.value, kx, yKpi + 98);
+
+      if (k.unit) {
+        const valW = ctx.measureText(k.value).width;
+        ctx.font = `500 20px ${FONT_MONO}`;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.fillText(k.unit, kx + valW + 10, yKpi + 98);
+      }
+    });
   }
 
   private drawHeaderHorizontal(
@@ -698,38 +772,41 @@ export class CadRenderer {
     floorplan: Floorplan,
     sample: MacroSample,
   ): void {
-    const pad = 44;
+    const pad = 36;
     const clock = formatSimClock(sample.t);
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(pad, 82.5);
-    ctx.lineTo(W - pad, 82.5);
+    ctx.moveTo(pad, 88.5);
+    ctx.lineTo(W - pad, 88.5);
     ctx.stroke();
 
     ctx.textAlign = 'left';
-    ctx.font = `500 15px ${FONT_MONO}`;
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = `600 24px ${FONT_MONO}`;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('ESCALADEXPO // TENTE RDC (01)', pad, 50);
+    ctx.fillText('ESCALADEXPO // TENTE RDC', pad, 52);
 
-    ctx.font = `400 12px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
+    ctx.font = `500 17px ${FONT_MONO}`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
     ctx.fillText(
-      `${floorplan.presetLabel}   ·   ${this.getActiveEventLabel(sample.t)}`,
+      `${floorplan.presetLabel}  ·  ${this.getActiveEventLabel(sample.t)}`,
       pad,
-      70,
+      78,
     );
 
-    // Right key-value metadata
+    // Inverted clock pill on top-right
     const clockText = `${clock.dayName}  ${clock.clock}`;
-    ctx.font = `500 14px ${FONT_MONO}`;
-    const pillW = ctx.measureText(clockText).width + 24;
+    ctx.font = `600 28px ${FONT_MONO}`;
+    const pillW = ctx.measureText(clockText).width + 32;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(W - pad - pillW, 34, pillW, 34);
+    ctx.fillRect(W - pad - pillW, 28, pillW, 48);
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
-    ctx.fillText(clockText, W - pad - pillW * 0.5, 56);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(clockText, W - pad - pillW * 0.5, 53);
+    ctx.textBaseline = 'alphabetic';
   }
 
   private drawMetricsBoxHorizontal(
@@ -739,34 +816,78 @@ export class CadRenderer {
     sim: CrowdSimulation,
   ): void {
     const { x, y, w, h } = rect;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.lineWidth = 1;
+    const headerH = 40;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = 1.5;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 
     ctx.beginPath();
-    ctx.moveTo(x, y + 30.5);
-    ctx.lineTo(x + w, y + 30.5);
+    ctx.moveTo(x, y + headerH + 0.5);
+    ctx.lineTo(x + w, y + headerH + 0.5);
     ctx.stroke();
 
     ctx.textAlign = 'left';
-    ctx.font = `400 12px ${FONT_MONO}`;
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 18px ${FONT_MONO}`;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('ÉTAT INSTANTANÉ', x + 12, y + 20);
+    ctx.fillText('ÉTAT INSTANTANÉ', x + 18, y + headerH * 0.5 + 1);
 
-    const rows: [string, string][] = [
-      ['Stock', `${fmtNumber(sample.stock)} pers.`],
-      ['Flux net', `+${sample.inflow.toFixed(1)} / -${sample.outflow.toFixed(1)} p/min`],
-      ['Entrées jour', `${fmtNumber(sample.cumulativeDayEntries)}`],
-      ['Densité max', `${sim.metrics.maxDensity.toFixed(1)} p/m²`],
-      ['Pression max', `${sim.metrics.peakPressure.toFixed(2)} P  ·  Fluidité ${sim.metrics.fluidity}%`],
+    // 2×2 KPI grid
+    const gridY = y + headerH;
+    const cellW = w * 0.5;
+    const cellH = (h - headerH) * 0.5;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.round(x + cellW) + 0.5, gridY);
+    ctx.lineTo(Math.round(x + cellW) + 0.5, y + h);
+    ctx.moveTo(x, Math.round(gridY + cellH) + 0.5);
+    ctx.lineTo(x + w, Math.round(gridY + cellH) + 0.5);
+    ctx.stroke();
+
+    const cells: { label: string; value: string; unit?: string; alert?: boolean }[] = [
+      { label: 'STOCK', value: fmtNumber(sample.stock), unit: 'pers.' },
+      {
+        label: 'BANCS OCCUPÉS',
+        value: `${sim.metrics.benchFillPct}%`,
+        alert: sim.metrics.benchFillPct >= 90,
+      },
+      {
+        label: 'DENSITÉ MAX',
+        value: sim.metrics.maxDensity.toFixed(1),
+        unit: 'p/m²',
+        alert: sim.metrics.maxDensity >= 2.5,
+      },
+      {
+        label: 'FLUIDITÉ',
+        value: `${sim.metrics.fluidity}%`,
+        alert: sim.metrics.fluidity <= 55,
+      },
     ];
 
-    rows.forEach(([k, v], i) => {
-      const ry = y + 54 + i * 24;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
-      ctx.fillText(`${k}:`, x + 12, ry);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(v, x + 130, ry);
+    ctx.textBaseline = 'alphabetic';
+    cells.forEach((c, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const cx = x + col * cellW + 18;
+      const cy = gridY + row * cellH;
+
+      ctx.font = `500 16px ${FONT_MONO}`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.fillText(c.label, cx, cy + 32);
+
+      ctx.font = `600 34px ${FONT_MONO}`;
+      ctx.fillStyle = c.alert ? '#FF8F70' : '#FFFFFF';
+      ctx.fillText(c.value, cx, cy + 84);
+
+      if (c.unit) {
+        const vw = ctx.measureText(c.value).width;
+        ctx.font = `500 18px ${FONT_MONO}`;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.fillText(c.unit, cx + vw + 8, cy + 84);
+      }
     });
   }
 
@@ -776,36 +897,41 @@ export class CadRenderer {
     heatmapRenderer: HeatmapRenderer,
     metric: HeatmapMetric,
     palette: HeatmapPalette,
+    isVert: boolean,
   ): void {
     const { x, y, w } = rect;
-    ctx.font = `400 12px ${FONT_MONO}`;
+    const labelFont = isVert ? 20 : 16;
+    const tickFont = isVert ? 19 : 16;
+    const barH = isVert ? 14 : 10;
+
+    ctx.font = `500 ${labelFont}px ${FONT_MONO}`;
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
 
     if (metric === 'off') {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
-      ctx.fillText('LAYER HEATMAP : OFF   ·   TRAJECTOIRES PARTICULES (MONOCHROME)', x, y + 22);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+      ctx.fillText('HEATMAP : OFF  ·  TRAJECTOIRES MONOCHROME', x, y + 28);
       return;
     }
 
     const info = heatmapRenderer.getRange(metric);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
     const label = `${info.label}  [${PALETTE_LABELS[palette]}]`;
-    ctx.fillText(label, x, y + 12);
+    ctx.fillText(label, x, y + labelFont);
 
     const barX = x;
-    const barY = y + 20;
+    const barY = y + labelFont + 10;
     const barW = w;
-    const barH = 10;
     heatmapRenderer.drawColorbar(ctx, barX, barY, barW, barH, palette);
 
     // Ticks
-    ctx.font = `400 11px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+    ctx.font = `500 ${tickFont}px ${FONT_MONO}`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
     info.ticks.forEach((tick, i) => {
       const frac = i / (info.ticks.length - 1);
       const tx = barX + frac * barW;
       ctx.textAlign = i === 0 ? 'left' : i === info.ticks.length - 1 ? 'right' : 'center';
-      ctx.fillText(tick, tx, barY + barH + 14);
+      ctx.fillText(tick, tx, barY + barH + tickFont + 6);
     });
   }
 
@@ -814,38 +940,50 @@ export class CadRenderer {
     rect: Rect,
     timeline: EscaladeTimeline,
     sample: MacroSample,
+    isVert: boolean,
   ): void {
     const { x, y, w, h } = rect;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-    ctx.lineWidth = 1;
+    const headerH = isVert ? 44 : 40;
+    const titleFont = isVert ? 20 : 18;
+    const legendFont = isVert ? 18 : 16;
+    const dayFont = isVert ? 22 : 20;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = 1.5;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
 
-    const headerH = 30;
     ctx.beginPath();
     ctx.moveTo(x, y + headerH + 0.5);
     ctx.lineTo(x + w, y + headerH + 0.5);
     ctx.stroke();
 
+    ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.font = `400 12px ${FONT_MONO}`;
+    ctx.font = `600 ${titleFont}px ${FONT_MONO}`;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText('CHRONOLOGIE — 3 JOURS (08H00–24H00)', x + 12, y + 20);
+    ctx.fillText('CHRONOLOGIE · 3 JOURS', x + 18, y + headerH * 0.5 + 1);
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-    ctx.fillText('── STOCK', x + w - 110, y + 20);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.fillText('-- ENTRÉES', x + w - 12, y + 20);
+    ctx.font = `500 ${legendFont}px ${FONT_MONO}`;
+    const inflowTxt = '-- ENTRÉES';
+    const inflowW = ctx.measureText(inflowTxt).width;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.68)';
+    ctx.fillText(inflowTxt, x + w - 18, y + headerH * 0.5 + 1);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('── STOCK', x + w - 36 - inflowW, y + headerH * 0.5 + 1);
+    ctx.textBaseline = 'alphabetic';
 
-    const padX = 12;
+    const padX = 18;
     const plotX = x + padX;
     const plotW = w - padX * 2;
-    const plotTop = y + headerH + 14;
-    const plotH = h - headerH - 44;
+    const plotTop = y + headerH + 18;
+    const bottomAxisH = isVert ? 44 : 40;
+    const plotH = h - headerH - 18 - bottomAxisH;
     const plotBottom = plotTop + plotH;
 
     // Horizontal grid lines
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
     for (let i = 1; i <= 3; i++) {
       const gy = Math.round(plotTop + (plotH * i) / 4) + 0.5;
@@ -855,7 +993,8 @@ export class CadRenderer {
     ctx.stroke();
 
     // Vertical day separators
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = 1.5;
     for (let d = 1; d <= 2; d++) {
       const dx = Math.round(plotX + (d / 3) * plotW) + 0.5;
       ctx.beginPath();
@@ -864,13 +1003,13 @@ export class CadRenderer {
       ctx.stroke();
     }
 
-    // Day axis labels
-    ctx.font = `400 12px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+    // Day axis labels (short & punchy: VEN / SAM / DIM)
+    ctx.font = `600 ${dayFont}px ${FONT_MONO}`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     for (let d = 0; d < 3; d++) {
       const cx = plotX + ((d + 0.5) / 3) * plotW;
       ctx.textAlign = 'center';
-      ctx.fillText(`${DAY_SHORT[d]} · 08h–24h`, cx, plotBottom + 20);
+      ctx.fillText(DAY_SHORT[d], cx, plotBottom + (isVert ? 31 : 28));
     }
 
     const step = 4;
@@ -888,10 +1027,10 @@ export class CadRenderer {
     }
     ctx.lineTo(plotX + plotW, plotBottom);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.fill();
 
-    // Stock 1px white stroke
+    // Stock 2.5px crisp white stroke
     ctx.beginPath();
     for (let t = 0; t < TOTAL_MINUTES; t += step) {
       const s = timeline.samples[t];
@@ -901,12 +1040,12 @@ export class CadRenderer {
       else ctx.lineTo(px, py);
     }
     ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
     // Inflow dashed grey-white curve
     ctx.save();
-    ctx.setLineDash([4, 3]);
+    ctx.setLineDash([6, 4]);
     ctx.beginPath();
     for (let t = 0; t < TOTAL_MINUTES; t += step) {
       const s = timeline.samples[t];
@@ -915,8 +1054,8 @@ export class CadRenderer {
       if (t === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     }
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.62)';
+    ctx.lineWidth = 1.75;
     ctx.stroke();
     ctx.restore();
 
@@ -925,7 +1064,7 @@ export class CadRenderer {
     const curStockY = plotBottom - (sample.stock / maxStock) * plotH;
 
     ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(Math.round(curX) + 0.5, plotTop);
     ctx.lineTo(Math.round(curX) + 0.5, plotBottom);
@@ -933,63 +1072,7 @@ export class CadRenderer {
 
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(curX, curStockY, 3.5, 0, Math.PI * 2);
+    ctx.arc(curX, curStockY, 5.5, 0, Math.PI * 2);
     ctx.fill();
-  }
-
-  private drawZoneDistribution(
-    ctx: CanvasRenderingContext2D,
-    rect: Rect,
-    sample: MacroSample,
-    sim: CrowdSimulation,
-  ): void {
-    const { x, y, w } = rect;
-    const z = sample.zoneShares;
-
-    ctx.textAlign = 'left';
-    ctx.font = `400 12px ${FONT_MONO}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-    ctx.fillText('OCCUPATION PAR ZONE', x, y + 12);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
-    ctx.fillText(
-      `BANCS ${sim.metrics.benchFillPct}%  ·  DENSITÉ ${sim.metrics.maxDensity.toFixed(1)} p/m²  ·  FLUIDITÉ ${sim.metrics.fluidity}%`,
-      x + w,
-      y + 12,
-    );
-
-    const segments = [
-      { label: 'BANCS', val: z.benches, col: 'rgba(255,255,255,0.90)' },
-      { label: 'STANDS', val: z.traiteur + z.mullers, col: 'rgba(255,255,255,0.62)' },
-      { label: 'BAR/PODIUM', val: z.bar + z.podium, col: 'rgba(255,255,255,0.38)' },
-      { label: 'E1/E2', val: z.stairs + z.services, col: 'rgba(255,255,255,0.18)' },
-    ];
-
-    const barY = y + 24;
-    const barH = 12;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.strokeRect(x + 0.5, barY + 0.5, w - 1, barH - 1);
-
-    let curX = x + 1;
-    const innerW = w - 2;
-    for (const seg of segments) {
-      const segW = Math.max(2, seg.val * innerW);
-      ctx.fillStyle = seg.col;
-      ctx.fillRect(curX, barY + 1, Math.max(1, segW - 2), barH - 2);
-      curX += segW;
-    }
-
-    const colW = w / segments.length;
-    ctx.textAlign = 'left';
-    segments.forEach((seg, idx) => {
-      const lx = x + idx * colW;
-      const ly = barY + 32;
-      ctx.fillStyle = seg.col;
-      ctx.fillRect(lx, ly - 9, 8, 8);
-      ctx.font = `400 12px ${FONT_MONO}`;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-      ctx.fillText(`${seg.label} ${Math.round(seg.val * 100)}%`, lx + 14, ly);
-    });
   }
 }

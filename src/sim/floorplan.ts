@@ -32,7 +32,10 @@ export interface Rect {
 export interface StructureBlock extends Rect {
   id: string;
   label: string;
+  shortLabel?: string;
   sublabel?: string;
+  /** Secondary/technical blocks keep their CAD outline but omit micro-labels */
+  secondary?: boolean;
   /** Solid blocks obstruct movement; dashed zones (queues, landings) are walkable */
   solid: boolean;
   dashed?: boolean;
@@ -95,6 +98,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'traiteur',
       label: 'TRAITEUR DE CHÂTELAINE',
+      shortLabel: 'TRAITEUR',
       sublabel: '132 m²',
       x: 0.4,
       y: 0.4,
@@ -108,6 +112,7 @@ function createBaseStructures(): StructureBlock[] {
       id: 'logistique',
       label: 'LOGISTIQUE',
       sublabel: 'VAISSELLE',
+      secondary: true,
       x: 14.6,
       y: 0.4,
       w: 4.3,
@@ -118,6 +123,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'bar-tri',
       label: 'BAR À TRI',
+      secondary: true,
       x: 14.6,
       y: 9.6,
       w: 4.3,
@@ -128,6 +134,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'ligne-traiteur',
       label: 'LIGNE',
+      secondary: true,
       x: 1.4,
       y: 13.0,
       w: 13.2,
@@ -139,6 +146,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'podium',
       label: 'PODIUM',
+      shortLabel: 'PODIUM',
       sublabel: '79 m²',
       x: 0.4,
       y: 20.6,
@@ -152,6 +160,7 @@ function createBaseStructures(): StructureBlock[] {
       id: 'prepa-podium',
       label: 'PRÉPA',
       sublabel: '27 m²',
+      secondary: true,
       x: 0.4,
       y: 34.8,
       w: 3.8,
@@ -162,6 +171,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'bar-terroir',
       label: 'BAR DU TERROIR',
+      shortLabel: 'BAR',
       sublabel: '168 m²',
       x: 4.2,
       y: 31.8,
@@ -174,6 +184,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'mullers',
       label: "MÜLLER'S FACTORY",
+      shortLabel: "MÜLLER'S",
       sublabel: '27 m²',
       x: 32.0,
       y: 1.0,
@@ -186,6 +197,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'ligne-mullers',
       label: 'LIGNE',
+      secondary: true,
       x: 33.2,
       y: 5.4,
       w: 11.0,
@@ -197,6 +209,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'e2',
       label: 'E2',
+      shortLabel: 'E2',
       sublabel: '36 m²',
       x: 45.4,
       y: 0.4,
@@ -208,6 +221,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'palier-e2',
       label: 'PALIER E2',
+      secondary: true,
       x: 45.4,
       y: 7.8,
       w: 8.2,
@@ -219,6 +233,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'regie',
       label: 'RÉGIE',
+      secondary: true,
       x: 48.2,
       y: 22.0,
       w: 4.6,
@@ -230,6 +245,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'services',
       label: 'SERVICES',
+      shortLabel: 'SERVICES',
       sublabel: '39 m²',
       x: 31.4,
       y: 42.6,
@@ -242,6 +258,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'palier-e1',
       label: 'PALIER E1',
+      secondary: true,
       x: 45.4,
       y: 37.6,
       w: 8.2,
@@ -253,6 +270,7 @@ function createBaseStructures(): StructureBlock[] {
     {
       id: 'e1',
       label: 'E1',
+      shortLabel: 'E1',
       sublabel: '36 m²',
       x: 45.4,
       y: 40.2,
@@ -353,7 +371,7 @@ export function createFloorplan(preset: LayoutPresetId = 'reference'): Floorplan
   const doors: DoorSpec[] = [
     {
       id: 'consulat',
-      label: 'ENTRÉE · CONSULAT',
+      label: 'CONSULAT',
       x: 25.8,
       y: 0.0,
       width: 4.8,
@@ -362,7 +380,7 @@ export function createFloorplan(preset: LayoutPresetId = 'reference'): Floorplan
     },
     {
       id: 'place_neuve',
-      label: 'ENTRÉE · PLACE NEUVE',
+      label: 'PLACE NEUVE',
       x: 22.0,
       y: TENT_HEIGHT,
       width: 4.8,
