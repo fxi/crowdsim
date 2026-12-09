@@ -1,6 +1,31 @@
 import { CrowdSimulation, MAX_AGENTS } from '../sim/crowdSim';
 
-export type ColorMode = 'mono' | 'activity' | 'congestion';
+export type ColorMode = 'mono' | 'density' | 'activity' | 'congestion';
+
+// Perceptual plasma ramp (CET-L8: deep indigo -> violet -> magenta -> amber -> pale gold)
+// Precomputed as a 256x3 Float32Array LUT for O(1) zero-allocation per-particle lookup.
+const PLASMA_STOPS: [number, number, number][] = [
+  [0.20, 0.14, 0.56],
+  [0.42, 0.14, 0.72],
+  [0.68, 0.18, 0.64],
+  [0.88, 0.34, 0.44],
+  [0.96, 0.56, 0.28],
+  [0.99, 0.78, 0.28],
+  [1.00, 0.95, 0.62],
+];
+
+const PLASMA_LUT = new Float32Array(256 * 3);
+for (let i = 0; i < 256; i++) {
+  const scaled = (i / 255) * (PLASMA_STOPS.length - 1);
+  const i0 = Math.floor(scaled);
+  const i1 = Math.min(PLASMA_STOPS.length - 1, i0 + 1);
+  const f = scaled - i0;
+  const a = PLASMA_STOPS[i0];
+  const b = PLASMA_STOPS[i1];
+  PLASMA_LUT[i * 3] = a[0] + (b[0] - a[0]) * f;
+  PLASMA_LUT[i * 3 + 1] = a[1] + (b[1] - a[1]) * f;
+  PLASMA_LUT[i * 3 + 2] = a[2] + (b[2] - a[2]) * f;
+}
 
 const FULLSCREEN_VS = `#version 300 es
 in vec2 aPos;
@@ -279,13 +304,26 @@ export class ParticleRenderer {
     mode: ColorMode,
     activity: number,
     speedRatio: number,
+    localDensity: number,
     isWalking: boolean,
   ): [number, number, number, number] {
     // Speed-modulated opacity (fast streamlines pop crisply, slow eddies stay subtle)
-    const speedFactor = 0.22 + 0.78 * Math.max(0, Math.min(1, speedRatio));
+    const vNorm = Math.max(0, Math.min(1, speedRatio));
+    const speedFactor = 0.20 + 0.80 * vNorm;
 
     if (mode === 'mono') {
       return isWalking ? [0.84, 0.93, 1.0, 0.62 * speedFactor] : [0.56, 0.74, 0.90, 0.30];
+    }
+
+    if (mode === 'density') {
+      // Density + speed coupled plasma tint (projversor-style perceptual streamlines)
+      const dNorm = Math.max(0, Math.min(1, localDensity / 2.6));
+      const t = Math.min(1, dNorm * 0.76 + vNorm * 0.24);
+      const idx = Math.round(t * 255) * 3;
+      const r = PLASMA_LUT[idx];
+      const g = PLASMA_LUT[idx + 1];
+      const b = PLASMA_LUT[idx + 2];
+      return [r, g, b, isWalking ? 0.72 * speedFactor : 0.42];
     }
 
     if (mode === 'activity') {
@@ -331,6 +369,10 @@ export class ParticleRenderer {
     const pointBuf = this.pointData;
     const staticBuf = this.staticData;
 
+    const densCols = sim.densCols;
+    const densRows = sim.densRows;
+    const densField = sim.densitySmooth;
+
     for (let i = 0; i < MAX_AGENTS; i++) {
       const st = sim.state[i];
       if (st === 0) continue;
@@ -340,7 +382,16 @@ export class ParticleRenderer {
       const px = sim.prevX[i];
       const py = sim.prevY[i];
       const isWalking = st === 1;
-      const [r, g, b, a] = this.getAgentColor(opts.colorMode, sim.activity[i], sim.speedRatio[i], isWalking);
+      const dc = Math.max(0, Math.min(densCols - 1, Math.floor(x)));
+      const dr = Math.max(0, Math.min(densRows - 1, Math.floor(y)));
+      const localDensity = densField[dr * densCols + dc];
+      const [r, g, b, a] = this.getAgentColor(
+        opts.colorMode,
+        sim.activity[i],
+        sim.speedRatio[i],
+        localDensity,
+        isWalking,
+      );
 
       if (!isWalking) {
         // Seated / queued / stopped at bar: crisp 2×2 pixel-perfect square node
@@ -474,7 +525,16 @@ export class ParticleRenderer {
       const ny = sim.y[i] / worldH;
       const sx = (opts.rotated90 ? 1 - ny : nx) * this.width;
       const sy = (opts.rotated90 ? nx : ny) * this.height;
-      const [r, g, b, a] = this.getAgentColor(opts.colorMode, sim.activity[i], sim.speedRatio[i], sim.state[i] === 1);
+      const dc = Math.max(0, Math.min(sim.densCols - 1, Math.floor(sim.x[i])));
+      const dr = Math.max(0, Math.min(sim.densRows - 1, Math.floor(sim.y[i])));
+      const localDensity = sim.densitySmooth[dr * sim.densCols + dc];
+      const [r, g, b, a] = this.getAgentColor(
+        opts.colorMode,
+        sim.activity[i],
+        sim.speedRatio[i],
+        localDensity,
+        sim.state[i] === 1,
+      );
       ctx.fillStyle = `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
       ctx.fillRect(Math.floor(sx), Math.floor(sy), 1, 1);
     }

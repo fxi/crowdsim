@@ -41,7 +41,7 @@ const state = {
   speedMultiplier: 8640, // Default: full 48h in 20 seconds for clear global overview
   aspect: '9:16' as AspectMode,
   rotated90: false,
-  colorMode: 'mono' as ColorMode,
+  colorMode: 'density' as ColorMode,
   heatmapMetric: 'density' as HeatmapMetric,
   heatmapPalette: 'cet-i3' as HeatmapPalette,
   heatmapOpacity: 0.55,
@@ -53,7 +53,7 @@ const state = {
   hoveredBenchId: null as string | null,
   isExporting: false,
   simParams: {
-    exaggeration: 1.35,
+    exaggeration: 2.2,
     standWaitMin: 6,
     seatDurationMin: 14,
     flockingStrength: 0.8,

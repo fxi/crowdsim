@@ -16,7 +16,7 @@ import {
   sampleFlowVector,
 } from './flowField';
 
-export const MAX_AGENTS = 6000;
+export const MAX_AGENTS = 14000;
 
 export type ActivityChannel = 0 | 1 | 2;
 
