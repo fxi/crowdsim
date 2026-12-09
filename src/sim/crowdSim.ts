@@ -1,35 +1,58 @@
 import { MacroSample, ZoneKey } from '../data/escaladeModel';
-import { DestinationId, Floorplan, Point2D, getBenchSeatPoints } from './floorplan';
-import { ALL_DESTINATIONS, DEST_INDEX, FlowFieldSet, sampleFlowVector } from './flowField';
+import {
+  BenchSeatPoint,
+  DestinationId,
+  Floorplan,
+  STAND_CAPACITIES,
+  StandCapacityKey,
+} from './floorplan';
+import {
+  ALL_DESTINATIONS,
+  DEST_INDEX,
+  FlowFieldSet,
+  getAccessibleBenchSeatPoints,
+  hasLineOfSight,
+  sampleBenchFlowVector,
+  sampleFlowVector,
+} from './flowField';
 
 export const MAX_AGENTS = 6000;
 
-/**
- * Activity channel:
- * 0 = transit / stairs / services
- * 1 = food / benches
- * 2 = bar / podium
- */
 export type ActivityChannel = 0 | 1 | 2;
+
+const STAND_KEYS: StandCapacityKey[] = ['traiteur', 'mullers', 'bar', 'podium', 'services'];
+const STAND_KEY_TO_IDX: Record<StandCapacityKey, number> = {
+  traiteur: 0,
+  mullers: 1,
+  bar: 2,
+  podium: 3,
+  services: 4,
+};
 
 export interface SimParams {
   exaggeration: number;
-  /** Visual seconds spent queuing/ordering at Traiteur, Müller's, Bar */
-  standWaitSec: number;
-  /** Visual seconds spent seated at benches */
-  seatDurationSec: number;
+  /** Simulated minutes spent waiting/ordering at stands (0..20 min) */
+  standWaitMin: number;
+  /** Simulated minutes spent seated at benches (5..30 min) */
+  seatDurationMin: number;
   /** Boids alignment + Helbing separation strength (0..1.5) */
   flockingStrength: number;
-  /** Current macro clock multiplier (e.g. 180 = slow, 8640 = 20s full 48h, 17280 = 10s) */
+  /** Current macro clock multiplier */
   speedMultiplier: number;
+  /** Global multiplier on bench & stand capacities (0.5..2.0) */
+  capacityScale: number;
+  /** Hydraulic door conductance (0.3..1.8; lower = higher entrance resistance) */
+  doorConductance: number;
 }
 
 export const DEFAULT_SIM_PARAMS: SimParams = {
   exaggeration: 1.35,
-  standWaitSec: 3.2,
-  seatDurationSec: 5.5,
+  standWaitMin: 6,
+  seatDurationMin: 14,
   flockingStrength: 0.8,
   speedMultiplier: 8640,
+  capacityScale: 1.0,
+  doorConductance: 1.0,
 };
 
 export interface SimMetrics {
@@ -38,6 +61,15 @@ export interface SimMetrics {
   maxDensity: number;
   peakPressure: number;
   fluidity: number; // 0..100
+  /** Global percentage of active bench capacity currently occupied (0..100) */
+  benchFillPct: number;
+  benchOccupied: number;
+  benchCapacity: number;
+  /** External pressurized reservoir counts waiting outside each entrance */
+  extPressureConsulat: number;
+  extPressurePlaceNeuve: number;
+  /** Agents currently unable to find a free seat/stand slot (capacity spillover) */
+  spilloverCount: number;
 }
 
 export class CrowdSimulation {
@@ -54,9 +86,37 @@ export class CrowdSimulation {
   readonly anchorX = new Float32Array(MAX_AGENTS);
   readonly anchorY = new Float32Array(MAX_AGENTS);
   readonly destIdx = new Uint8Array(MAX_AGENTS);
-  readonly state = new Uint8Array(MAX_AGENTS); // 0=inactive, 1=walking, 2=stopped/dwelling
+  readonly state = new Uint8Array(MAX_AGENTS); // 0=inactive, 1=walking, 2=stopped/dwelling, 3=queued at saturated stand
   readonly activity = new Uint8Array(MAX_AGENTS); // 0, 1, 2
   readonly hasAnchor = new Uint8Array(MAX_AGENTS);
+
+  // Finite-capacity mini-reservoir reservations per agent
+  private readonly claimedBench = new Int16Array(MAX_AGENTS);
+  private readonly claimedStand = new Int8Array(MAX_AGENTS);
+  private readonly queuedStand = new Int8Array(MAX_AGENTS);
+  private readonly stuckTimer = new Float32Array(MAX_AGENTS);
+  private readonly lastTargetDist = new Float32Array(MAX_AGENTS);
+
+  // Separate en-route reservations vs actually-seated/waiting occupancy
+  private benchReserved: Int16Array;
+  private benchSeated: Int16Array;
+  private benchFillRatios: Float32Array;
+  private readonly standReserved = new Int16Array(STAND_KEYS.length);
+  private readonly standWaiting = new Int16Array(STAND_KEYS.length);
+  private readonly standQueued = new Int16Array(STAND_KEYS.length);
+  private readonly standFillRatios = new Float32Array(STAND_KEYS.length);
+
+  // External pressurized reservoirs (Consulat & Place Neuve) + fractional admission carries
+  private extQueueConsulat = 0;
+  private extQueuePlaceNeuve = 0;
+  private consulatCarry = 0;
+  private placeNeuveCarry = 0;
+  private stairCarry = 0;
+
+  // Cumulative portal entry counters (diagnostics / tests)
+  private doorEntriesConsulat = 0;
+  private doorEntriesPlaceNeuve = 0;
+  private stairEntries = 0;
 
   // Coarse 1m grid for density, spatial hashing, and Helbing crowd pressure
   readonly densCols: number;
@@ -75,10 +135,12 @@ export class CrowdSimulation {
 
   private floorplan: Floorplan;
   private fields: FlowFieldSet;
-  private seatPoints: Point2D[] = [];
+  private seatPoints: BenchSeatPoint[] = [];
+  private seatsByBench: BenchSeatPoint[][] = [];
   private rngState = 16022025;
   private activeCount = 0;
   private simClockSec = 0;
+  private spilloverAccum = 0;
 
   metrics: SimMetrics = {
     activeAgents: 0,
@@ -86,6 +148,12 @@ export class CrowdSimulation {
     maxDensity: 0,
     peakPressure: 0,
     fluidity: 100,
+    benchFillPct: 0,
+    benchOccupied: 0,
+    benchCapacity: 0,
+    extPressureConsulat: 0,
+    extPressurePlaceNeuve: 0,
+    spilloverCount: 0,
   };
 
   constructor(floorplan: Floorplan, fields: FlowFieldSet) {
@@ -105,24 +173,180 @@ export class CrowdSimulation {
 
     this.cellHead = new Int32Array(cellCount);
     this.agentNext = new Int32Array(MAX_AGENTS);
-    this.seatPoints = getBenchSeatPoints(floorplan);
+
+    this.claimedBench.fill(-1);
+    this.claimedStand.fill(-1);
+    this.queuedStand.fill(-1);
+    this.lastTargetDist.fill(1e9);
+    this.benchReserved = new Int16Array(floorplan.benches.length);
+    this.benchSeated = new Int16Array(floorplan.benches.length);
+    this.benchFillRatios = new Float32Array(floorplan.benches.length);
+
+    this.rebuildSeatIndex();
   }
 
-  setFloorplan(floorplan: Floorplan, fields: FlowFieldSet): void {
+  private rebuildSeatIndex(): void {
+    this.seatPoints = getAccessibleBenchSeatPoints(this.floorplan, this.fields);
+    this.seatsByBench = Array.from({ length: this.floorplan.benches.length }, () => []);
+    for (const pt of this.seatPoints) {
+      this.seatsByBench[pt.benchIndex].push(pt);
+    }
+  }
+
+  getBenchFillRatios(): Float32Array {
+    return this.benchFillRatios;
+  }
+
+  getStandFillRatio(key: StandCapacityKey): number {
+    return this.standFillRatios[STAND_KEY_TO_IDX[key]];
+  }
+
+  getBenchReservedCounts(): Int16Array {
+    return this.benchReserved;
+  }
+
+  getBenchSeatedCounts(): Int16Array {
+    return this.benchSeated;
+  }
+
+  getStandWaitingCounts(): Int16Array {
+    return this.standWaiting;
+  }
+
+  getStandQueuedCounts(): Int16Array {
+    return this.standQueued;
+  }
+
+  getClaimedBench(agentIndex: number): number {
+    return this.claimedBench[agentIndex];
+  }
+
+  getPortalEntryCounts(): { consulat: number; placeNeuve: number; stairs: number } {
+    return {
+      consulat: this.doorEntriesConsulat,
+      placeNeuve: this.doorEntriesPlaceNeuve,
+      stairs: this.stairEntries,
+    };
+  }
+
+  setFloorplan(
+    floorplan: Floorplan,
+    fields: FlowFieldSet,
+    params: SimParams = DEFAULT_SIM_PARAMS,
+  ): void {
+    const oldBenches = this.floorplan.benches;
     this.floorplan = floorplan;
     this.fields = fields;
-    this.seatPoints = getBenchSeatPoints(floorplan);
 
-    for (let i = 0; i < MAX_AGENTS; i++) {
-      if (this.state[i] === 0) continue;
-      if (this.isBlocked(this.x[i], this.y[i])) {
-        this.nudgeOutOfObstacle(i);
-      }
-      if (this.state[i] === 2 && this.destIdx[i] === DEST_INDEX.benches) {
-        this.state[i] = 1;
-        this.assignAnchor(i, 'benches');
+    const newIndexById = new Map<string, number>();
+    for (let b = 0; b < floorplan.benches.length; b++) {
+      if (floorplan.benches[b].active) {
+        newIndexById.set(floorplan.benches[b].id, b);
       }
     }
+
+    this.benchReserved = new Int16Array(floorplan.benches.length);
+    this.benchSeated = new Int16Array(floorplan.benches.length);
+    this.benchFillRatios = new Float32Array(floorplan.benches.length);
+    this.rebuildSeatIndex();
+
+    const displaced: number[] = [];
+
+    // Pass 1: preserve existing reservations on benches that remain active (seated first, then walking)
+    for (let pass = 0; pass < 2; pass++) {
+      const targetState = pass === 0 ? 2 : 1;
+      for (let i = 0; i < MAX_AGENTS; i++) {
+        if (this.state[i] === 0) {
+          if (pass === 0) this.claimedBench[i] = -1;
+          continue;
+        }
+        if (pass === 0 && this.isBlocked(this.x[i], this.y[i])) {
+          this.nudgeOutOfObstacle(i);
+        }
+        if (this.state[i] !== targetState) continue;
+
+        const oldBenchIdx = this.claimedBench[i];
+        if (this.destIdx[i] !== DEST_INDEX.benches && oldBenchIdx < 0) continue;
+
+        const oldId = oldBenchIdx >= 0 ? oldBenches[oldBenchIdx]?.id : undefined;
+        const newBenchIdx = oldId !== undefined ? newIndexById.get(oldId) : undefined;
+
+        if (
+          newBenchIdx !== undefined &&
+          this.seatsByBench[newBenchIdx].length > 0 &&
+          this.benchReserved[newBenchIdx] < this.agentBenchCap(newBenchIdx, params)
+        ) {
+          this.claimedBench[i] = newBenchIdx;
+          this.benchReserved[newBenchIdx]++;
+          if (this.isBlocked(this.anchorX[i], this.anchorY[i])) {
+            const seat = this.findNearestSeat(newBenchIdx, this.x[i], this.y[i], false);
+            if (seat) {
+              this.anchorX[i] = seat.x;
+              this.anchorY[i] = seat.y;
+            }
+          }
+          if (this.state[i] === 2) {
+            this.benchSeated[newBenchIdx]++;
+          } else {
+            this.stuckTimer[i] = 0;
+            this.lastTargetDist[i] = 1e9;
+          }
+        } else {
+          this.claimedBench[i] = -1;
+          displaced.push(i);
+        }
+      }
+    }
+
+    // Pass 2: reassign displaced agents into remaining capacity or redirect if no seats remain
+    for (let k = 0; k < displaced.length; k++) {
+      const i = displaced[k];
+      this.state[i] = 1;
+      this.stuckTimer[i] = 0;
+      this.lastTargetDist[i] = 1e9;
+      const ok = this.assignAnchor(i, 'benches', params);
+      if (!ok) {
+        this.redirectFromFullBenches(i, params);
+      }
+    }
+
+    this.refreshOccupancyMetrics(params);
+  }
+
+  private findNearestSeat(
+    benchIndex: number,
+    wx: number,
+    wy: number,
+    requireLineOfSight: boolean,
+  ): BenchSeatPoint | null {
+    const pts = this.seatsByBench[benchIndex];
+    if (!pts || pts.length === 0) return null;
+    let best: BenchSeatPoint | null = null;
+    let bestD2 = Infinity;
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k];
+      const dx = p.x - wx;
+      const dy = p.y - wy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) {
+        if (requireLineOfSight && !hasLineOfSight(this.fields, wx, wy, p.x, p.y)) {
+          continue;
+        }
+        bestD2 = d2;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  private redirectFromFullBenches(i: number, params: SimParams): void {
+    const fallback: DestinationId = this.rand() < 0.65 ? 'bar' : 'podium';
+    this.destIdx[i] = DEST_INDEX[fallback];
+    this.activity[i] = 2;
+    this.state[i] = 1;
+    this.stuckTimer[i] = 0;
+    this.lastTargetDist[i] = 1e9;
+    this.assignAnchor(i, fallback, params);
   }
 
   clearHeatmaps(): void {
@@ -166,14 +390,112 @@ export class CrowdSimulation {
     }
   }
 
-  private assignAnchor(i: number, dest: DestinationId): void {
-    if (dest === 'benches' && this.seatPoints.length > 0) {
-      const pt = this.seatPoints[Math.floor(this.rand() * this.seatPoints.length)];
-      this.anchorX[i] = pt.x;
-      this.anchorY[i] = pt.y;
-      this.hasAnchor[i] = 1;
-      return;
+  private releaseReservations(i: number): void {
+    const wasStopped = this.state[i] === 2;
+    const bIdx = this.claimedBench[i];
+    if (bIdx >= 0 && bIdx < this.benchReserved.length) {
+      this.benchReserved[bIdx] = Math.max(0, this.benchReserved[bIdx] - 1);
+      if (wasStopped) {
+        this.benchSeated[bIdx] = Math.max(0, this.benchSeated[bIdx] - 1);
+      }
+      this.claimedBench[i] = -1;
     }
+    const sIdx = this.claimedStand[i];
+    if (sIdx >= 0 && sIdx < this.standReserved.length) {
+      this.standReserved[sIdx] = Math.max(0, this.standReserved[sIdx] - 1);
+      if (wasStopped) {
+        this.standWaiting[sIdx] = Math.max(0, this.standWaiting[sIdx] - 1);
+      }
+      this.claimedStand[i] = -1;
+    }
+    const qIdx = this.queuedStand[i];
+    if (qIdx >= 0 && qIdx < this.standQueued.length) {
+      this.standQueued[qIdx] = Math.max(0, this.standQueued[qIdx] - 1);
+      this.queuedStand[i] = -1;
+    }
+  }
+
+  /** Visual agents per 1 physical person (keeps capacity ratios invariant to visual exaggeration) */
+  private agentsPerPerson(params: SimParams): number {
+    return 1.85 * params.exaggeration;
+  }
+
+  private physicalBenchCap(bIdx: number, params: SimParams): number {
+    const base = this.floorplan.benches[bIdx]?.capacity ?? 16;
+    return Math.max(4, Math.round(base * params.capacityScale));
+  }
+
+  private agentBenchCap(bIdx: number, params: SimParams): number {
+    return Math.max(4, Math.round(this.physicalBenchCap(bIdx, params) * this.agentsPerPerson(params)));
+  }
+
+  private physicalStandCap(key: StandCapacityKey, params: SimParams): number {
+    return Math.max(10, Math.round(STAND_CAPACITIES[key] * params.capacityScale));
+  }
+
+  private agentStandCap(key: StandCapacityKey, params: SimParams): number {
+    return Math.max(10, Math.round(this.physicalStandCap(key, params) * this.agentsPerPerson(params)));
+  }
+
+  /** Converts simulated minutes (0..30 min) to visual dwell seconds */
+  private minutesToVisualSec(minutes: number): number {
+    if (minutes <= 0.05) return 0;
+    return minutes * 0.28; // 5 min -> 1.4s visual, 14 min -> 3.9s visual, 20 min -> 5.6s visual
+  }
+
+  /**
+   * Attempts to reserve a finite-capacity slot on a bench or stand.
+   * Returns false if saturated (triggering spillover / rerouting).
+   */
+  private assignAnchor(i: number, dest: DestinationId, params: SimParams): boolean {
+    this.releaseReservations(i);
+
+    if (dest === 'benches') {
+      const benches = this.floorplan.benches;
+      let bestBench = -1;
+      let bestRatio = 1.0;
+
+      for (let tries = 0; tries < 10; tries++) {
+        const idx = Math.floor(this.rand() * benches.length);
+        if (!benches[idx].active || this.seatsByBench[idx].length === 0) continue;
+        const cap = this.agentBenchCap(idx, params);
+        const ratio = this.benchReserved[idx] / cap;
+        if (ratio < 1.0 && ratio < bestRatio) {
+          bestRatio = ratio;
+          bestBench = idx;
+          if (ratio < 0.45) break;
+        }
+      }
+
+      if (bestBench === -1) {
+        for (let idx = 0; idx < benches.length; idx++) {
+          if (!benches[idx].active || this.seatsByBench[idx].length === 0) continue;
+          const cap = this.agentBenchCap(idx, params);
+          if (this.benchReserved[idx] < cap) {
+            bestBench = idx;
+            break;
+          }
+        }
+      }
+
+      if (bestBench !== -1 && this.seatsByBench[bestBench].length > 0) {
+        this.benchReserved[bestBench]++;
+        this.claimedBench[i] = bestBench;
+        const pts = this.seatsByBench[bestBench];
+        const pt = pts[Math.floor(this.rand() * pts.length)];
+        this.anchorX[i] = pt.x;
+        this.anchorY[i] = pt.y;
+        this.hasAnchor[i] = 1;
+        this.stuckTimer[i] = 0;
+        this.lastTargetDist[i] = 1e9;
+        return true;
+      }
+
+      this.spilloverAccum++;
+      this.hasAnchor[i] = 0;
+      return false;
+    }
+
     if (
       dest === 'traiteur' ||
       dest === 'mullers' ||
@@ -181,14 +503,41 @@ export class CrowdSimulation {
       dest === 'podium' ||
       dest === 'services'
     ) {
+      const sIdx = STAND_KEY_TO_IDX[dest];
+      const cap = this.agentStandCap(dest, params);
+      const isFull = this.standReserved[sIdx] >= cap;
+
+      if (!isFull) {
+        this.standReserved[sIdx]++;
+        this.claimedStand[i] = sIdx;
+      } else {
+        this.spilloverAccum++;
+      }
+
       const rects = this.floorplan.targets[dest];
       const rect = rects[Math.floor(this.rand() * rects.length)];
-      this.anchorX[i] = rect.x + 0.25 + this.rand() * Math.max(0.2, rect.w - 0.5);
-      this.anchorY[i] = rect.y + 0.25 + this.rand() * Math.max(0.2, rect.h - 0.5);
+      const spillPad = isFull ? 1.4 : 0;
+      let ax = rect.x + rect.w * 0.5;
+      let ay = rect.y + rect.h * 0.5;
+      for (let t = 0; t < 8; t++) {
+        const cx = rect.x - spillPad * 0.5 + this.rand() * (rect.w + spillPad);
+        const cy = rect.y - spillPad * 0.5 + this.rand() * (rect.h + spillPad);
+        if (!this.isBlocked(cx, cy)) {
+          ax = cx;
+          ay = cy;
+          break;
+        }
+      }
+      this.anchorX[i] = ax;
+      this.anchorY[i] = ay;
       this.hasAnchor[i] = 1;
-      return;
+      this.stuckTimer[i] = 0;
+      this.lastTargetDist[i] = 1e9;
+      return !isFull;
     }
+
     this.hasAnchor[i] = 0;
+    return true;
   }
 
   private pickWeightedZone(sample: MacroSample): ZoneKey {
@@ -228,25 +577,29 @@ export class CrowdSimulation {
     }
   }
 
-  private spawnAgentAtEntry(i: number, sample: MacroSample): void {
-    const fromStairs = this.rand() < 0.22;
+  private spawnAgentAtPortal(
+    i: number,
+    portal: 'consulat' | 'place_neuve' | 'stairs',
+    sample: MacroSample,
+    params: SimParams,
+  ): void {
+    this.releaseReservations(i);
+
     let sx = 25.8;
     let sy = 1.0;
 
-    if (fromStairs) {
+    if (portal === 'stairs') {
       const useE2 = this.rand() < 0.52;
       sx = 46.2 + this.rand() * 6.5;
       sy = useE2 ? 8.4 + this.rand() * 1.4 : 38.2 + this.rand() * 1.4;
     } else {
-      const cRatio = sample.inflow > 0.01 ? sample.inflowConsulat / sample.inflow : 0.55;
-      const useConsulat = this.rand() < cRatio;
-      const door = useConsulat ? this.floorplan.doors[0] : this.floorplan.doors[1];
+      const door = portal === 'consulat' ? this.floorplan.doors[0] : this.floorplan.doors[1];
       sx = door.x + (this.rand() - 0.5) * (door.width - 0.8);
       sy = door.side === 'north' ? 0.8 + this.rand() * 0.8 : this.floorplan.height - 1.6 + this.rand() * 0.8;
     }
 
     const zone = this.pickWeightedZone(sample);
-    const { dest, activity } = this.zoneToDestination(zone);
+    let { dest, activity } = this.zoneToDestination(zone);
 
     this.x[i] = sx;
     this.y[i] = sy;
@@ -254,31 +607,67 @@ export class CrowdSimulation {
     this.prevY[i] = sy;
     this.vx[i] = 0;
     this.vy[i] = 0;
-    this.destIdx[i] = DEST_INDEX[dest];
-    this.activity[i] = activity;
     this.state[i] = 1;
     this.speedScale[i] = 0.82 + this.rand() * 0.38;
     this.speedRatio[i] = 1;
     this.phase[i] = this.rand() * Math.PI * 2;
-    this.assignAnchor(i, dest);
+
+    const ok = this.assignAnchor(i, dest, params);
+    if (!ok && dest === 'benches') {
+      // Spillover when all benches are 100% full -> redirect to bar or podium
+      dest = this.rand() < 0.65 ? 'bar' : 'podium';
+      activity = 2;
+      this.assignAnchor(i, dest, params);
+    }
+
+    this.destIdx[i] = DEST_INDEX[dest];
+    this.activity[i] = activity;
   }
 
   scrubTo(sample: MacroSample, params: SimParams = DEFAULT_SIM_PARAMS): void {
-    const targetCount = Math.min(MAX_AGENTS, Math.round(sample.stock * 1.85 * params.exaggeration));
+    const targetCount = Math.min(MAX_AGENTS, Math.round(sample.stock * this.agentsPerPerson(params)));
     this.state.fill(0);
+    this.claimedBench.fill(-1);
+    this.claimedStand.fill(-1);
+    this.queuedStand.fill(-1);
+    this.stuckTimer.fill(0);
+    this.lastTargetDist.fill(1e9);
+    this.benchReserved.fill(0);
+    this.benchSeated.fill(0);
+    this.standReserved.fill(0);
+    this.standWaiting.fill(0);
+    this.standQueued.fill(0);
+    this.consulatCarry = 0;
+    this.placeNeuveCarry = 0;
+    this.stairCarry = 0;
+    this.doorEntriesConsulat = 0;
+    this.doorEntriesPlaceNeuve = 0;
+    this.stairEntries = 0;
+    this.extQueueConsulat = Math.max(0, (sample.inflowConsulat - 14) * 1.4);
+    this.extQueuePlaceNeuve = Math.max(0, (sample.inflowPlaceNeuve - 12) * 1.4);
     this.clearHeatmaps();
     this.activeCount = targetCount;
 
     for (let i = 0; i < targetCount; i++) {
       const zone = this.pickWeightedZone(sample);
-      const { dest, activity } = this.zoneToDestination(zone);
-      this.assignAnchor(i, dest);
+      let { dest, activity } = this.zoneToDestination(zone);
+      const ok = this.assignAnchor(i, dest, params);
+      if (!ok && dest === 'benches') {
+        dest = 'bar';
+        activity = 2;
+        this.assignAnchor(i, dest, params);
+      }
 
       let px = 24;
       let py = 24;
       let isStopped = false;
+      const baseDwellSec = this.minutesToVisualSec(
+        dest === 'benches' ? params.seatDurationMin : params.standWaitMin,
+      );
 
-      if (this.rand() < 0.48 && this.hasAnchor[i] === 1) {
+      // Probability of starting seated/waiting scales naturally with configured dwell minutes
+      const stopProb = Math.min(0.62, baseDwellSec / (baseDwellSec + 4.2));
+      if (baseDwellSec > 0 && this.rand() < stopProb && this.hasAnchor[i] === 1) {
         px = this.anchorX[i];
         py = this.anchorY[i];
         isStopped = true;
@@ -308,16 +697,39 @@ export class CrowdSimulation {
       this.vy[i] = 0;
       this.destIdx[i] = DEST_INDEX[dest];
       this.activity[i] = activity;
-      this.state[i] = isStopped ? 2 : 1;
-      const baseDwell = dest === 'benches' ? params.seatDurationSec : params.standWaitSec;
-      this.dwellTimer[i] = isStopped ? baseDwell * (0.2 + this.rand() * 0.9) : 0;
+      const isStandDest =
+        dest === 'traiteur' ||
+        dest === 'mullers' ||
+        dest === 'bar' ||
+        dest === 'podium' ||
+        dest === 'services';
+
+      if (isStopped && isStandDest && this.claimedStand[i] === -1) {
+        // Overflow stand agent starts queued in waiting stock, not in active service
+        const qIdx = STAND_KEY_TO_IDX[dest as StandCapacityKey];
+        this.state[i] = 3;
+        this.queuedStand[i] = qIdx;
+        this.standQueued[qIdx]++;
+        this.dwellTimer[i] = Math.max(4.0, baseDwellSec * 1.4) * (0.4 + this.rand() * 0.8);
+      } else if (isStopped && (this.claimedBench[i] >= 0 || this.claimedStand[i] >= 0)) {
+        this.state[i] = 2;
+        if (this.claimedBench[i] >= 0) this.benchSeated[this.claimedBench[i]]++;
+        if (this.claimedStand[i] >= 0) this.standWaiting[this.claimedStand[i]]++;
+        this.dwellTimer[i] = baseDwellSec * (0.2 + this.rand() * 0.9);
+      } else {
+        this.state[i] = 1;
+        this.dwellTimer[i] = 0;
+      }
       this.speedScale[i] = 0.82 + this.rand() * 0.38;
-      this.speedRatio[i] = isStopped ? 0 : 1;
+      this.speedRatio[i] = this.state[i] === 1 ? 1 : 0;
       this.phase[i] = this.rand() * Math.PI * 2;
     }
+
+    this.refreshOccupancyMetrics(params);
   }
 
   private sendAgentToExit(i: number): void {
+    this.releaseReservations(i);
     const leaveRoll = this.rand();
     if (leaveRoll < 0.44) {
       this.destIdx[i] = DEST_INDEX.consulat;
@@ -331,7 +743,7 @@ export class CrowdSimulation {
     this.state[i] = 1;
   }
 
-  private transitionAgent(i: number, sample: MacroSample, shouldDrain: boolean): void {
+  private transitionAgent(i: number, sample: MacroSample, params: SimParams, shouldDrain: boolean): void {
     if (shouldDrain && this.rand() < 0.65) {
       this.sendAgentToExit(i);
       return;
@@ -341,10 +753,18 @@ export class CrowdSimulation {
     const r = this.rand();
 
     if (currentDest === 'traiteur' || currentDest === 'mullers') {
-      if (r < 0.74 && this.seatPoints.length > 0) {
-        this.destIdx[i] = DEST_INDEX.benches;
-        this.activity[i] = 1;
-        this.assignAnchor(i, 'benches');
+      if (r < 0.76 && this.seatPoints.length > 0) {
+        const ok = this.assignAnchor(i, 'benches', params);
+        if (ok) {
+          this.destIdx[i] = DEST_INDEX.benches;
+          this.activity[i] = 1;
+          this.state[i] = 1;
+          return;
+        }
+        // Benches full -> spillover to bar/podium
+        this.destIdx[i] = DEST_INDEX.bar;
+        this.activity[i] = 2;
+        this.assignAnchor(i, 'bar', params);
         this.state[i] = 1;
         return;
       }
@@ -354,7 +774,7 @@ export class CrowdSimulation {
       const nextDest: DestinationId = r < 0.24 ? 'podium' : 'bar';
       this.destIdx[i] = DEST_INDEX[nextDest];
       this.activity[i] = 2;
-      this.assignAnchor(i, nextDest);
+      this.assignAnchor(i, nextDest, params);
       this.state[i] = 1;
       return;
     }
@@ -362,7 +782,7 @@ export class CrowdSimulation {
     if (currentDest === 'bar' && r < 0.28) {
       this.destIdx[i] = DEST_INDEX.podium;
       this.activity[i] = 2;
-      this.assignAnchor(i, 'podium');
+      this.assignAnchor(i, 'podium', params);
       this.state[i] = 1;
       return;
     }
@@ -370,21 +790,62 @@ export class CrowdSimulation {
     this.sendAgentToExit(i);
   }
 
-  /**
-   * Advances the crowd physics with adaptive sub-stepping so even ultra-fast 10s/20s
-   * timelapses maintain a continuous, dense, non-resetting flow across the tent.
-   */
+  private measureDoorBackPressure(doorX: number, doorY: number, isNorth: boolean): number {
+    const dCols = this.densCols;
+    const dRows = this.densRows;
+    const x0 = Math.max(0, Math.floor(doorX - 2.5));
+    const x1 = Math.min(dCols - 1, Math.floor(doorX + 2.5));
+    const y0 = isNorth ? 0 : Math.max(0, Math.floor(doorY - 3.5));
+    const y1 = isNorth ? Math.min(dRows - 1, 3) : dRows - 1;
+
+    let sum = 0;
+    let cells = 0;
+    for (let gy = y0; gy <= y1; gy++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        sum += this.density[gy * dCols + gx];
+        cells++;
+      }
+    }
+    return cells > 0 ? sum / cells : 0;
+  }
+
+  private refreshOccupancyMetrics(params: SimParams): void {
+    const app = this.agentsPerPerson(params);
+    let totalOccPhys = 0;
+    let totalCapPhys = 0;
+    const benches = this.floorplan.benches;
+    for (let b = 0; b < benches.length; b++) {
+      if (!benches[b].active) {
+        this.benchFillRatios[b] = 0;
+        continue;
+      }
+      const capPhys = this.physicalBenchCap(b, params);
+      const occPhys = this.benchSeated[b] / app;
+      this.benchFillRatios[b] = Math.min(1, occPhys / capPhys);
+      totalOccPhys += Math.min(capPhys, occPhys);
+      totalCapPhys += capPhys;
+    }
+
+    for (let s = 0; s < STAND_KEYS.length; s++) {
+      const capPhys = this.physicalStandCap(STAND_KEYS[s], params);
+      const occPhys = this.standWaiting[s] / app;
+      this.standFillRatios[s] = Math.min(1, occPhys / capPhys);
+    }
+
+    this.metrics.benchOccupied = Math.round(totalOccPhys);
+    this.metrics.benchCapacity = totalCapPhys;
+    this.metrics.benchFillPct = totalCapPhys > 0 ? Math.round((totalOccPhys / totalCapPhys) * 100) : 0;
+    this.metrics.extPressureConsulat = Math.round(this.extQueueConsulat / app);
+    this.metrics.extPressurePlaceNeuve = Math.round(this.extQueuePlaceNeuve / app);
+  }
+
   step(dt: number, sample: MacroSample, params: SimParams = DEFAULT_SIM_PARAMS): void {
     const frameDt = Math.min(0.05, Math.max(0.004, dt));
-
-    // Gentle logarithmic transport acceleration with macro clock speed:
-    // ×180 -> 1.0x | 60s -> 1.8x | 30s -> 2.2x | 20s -> 2.5x | 10s -> 3.0x
     const speedRatioLog = Math.log2(Math.max(1, params.speedMultiplier / 180));
     const transportScale = 1 + speedRatioLog * 0.32;
     const subSteps = transportScale > 2.2 ? 3 : transportScale > 1.45 ? 2 : 1;
     const subDt = (frameDt * transportScale) / subSteps;
 
-    // Record start-of-frame positions so WebGL trail segments span the visual frame cleanly
     for (let i = 0; i < MAX_AGENTS; i++) {
       if (this.state[i] !== 0) {
         this.prevX[i] = this.x[i];
@@ -392,9 +853,13 @@ export class CrowdSimulation {
       }
     }
 
+    this.spilloverAccum = 0;
     for (let s = 0; s < subSteps; s++) {
       this.stepPhysics(subDt, sample, params, transportScale);
     }
+
+    this.metrics.spilloverCount = this.spilloverAccum;
+    this.refreshOccupancyMetrics(params);
   }
 
   private stepPhysics(
@@ -440,30 +905,103 @@ export class CrowdSimulation {
       this.sumV2[cell] += vxi * vxi + vyi * vyi;
     }
 
-    // 2. Continuous inflow / natural outflow (never abruptly deletes walking agents mid-room!)
+    // 2. Hydraulic External Pressure Reservoirs + Entrance Resistance
     const targetCount = Math.min(MAX_AGENTS, Math.round(sample.stock * 1.85 * params.exaggeration));
     const shouldDrain = active > targetCount * 1.12 + 30;
 
+    // Feed external reservoirs from macro demand (Consulat & Place Neuve)
+    const demandScale = dt * 1.65 * params.exaggeration;
+    this.extQueueConsulat = Math.min(180, this.extQueueConsulat + sample.inflowConsulat * demandScale);
+    this.extQueuePlaceNeuve = Math.min(180, this.extQueuePlaceNeuve + sample.inflowPlaceNeuve * demandScale);
+
+    // Natural balking/evaporation when demand is very low (e.g. closing time)
+    if (sample.inflow < 2.0) {
+      this.extQueueConsulat *= Math.max(0, 1 - dt * 0.9);
+      this.extQueuePlaceNeuve *= Math.max(0, 1 - dt * 0.9);
+    }
+
+    // Measure interior back-pressure right behind each door
+    const rhoConsulat = this.measureDoorBackPressure(
+      this.floorplan.doors[0].x,
+      this.floorplan.doors[0].y,
+      true,
+    );
+    const rhoPlaceNeuve = this.measureDoorBackPressure(
+      this.floorplan.doors[1].x,
+      this.floorplan.doors[1].y,
+      false,
+    );
+
+    const doorMaxRate = 26 * params.doorConductance * params.exaggeration; // agents/visual-sec
+    const conductanceConsulat = doorMaxRate / (1 + 0.55 * Math.pow(rhoConsulat, 1.35));
+    const conductancePlaceNeuve = doorMaxRate / (1 + 0.55 * Math.pow(rhoPlaceNeuve, 1.35));
+
+    // If tent is below target stock, accumulate fractional hydraulic door flow + stair arrivals
     if (active < targetCount) {
       const deficit = targetCount - active;
-      const spawnCap = Math.max(6, Math.ceil(deficit * 0.14));
-      let spawned = 0;
-      for (let i = 0; i < MAX_AGENTS && spawned < spawnCap && active < targetCount; i++) {
-        if (this.state[i] === 0) {
-          this.spawnAgentAtEntry(i, sample);
-          spawned++;
-          active++;
+
+      // Pressure-driven flow across the entrance resistance with fractional carry preservation
+      this.consulatCarry = Math.min(
+        this.extQueueConsulat,
+        this.consulatCarry + conductanceConsulat * dt,
+      );
+      this.placeNeuveCarry = Math.min(
+        this.extQueuePlaceNeuve,
+        this.placeNeuveCarry + conductancePlaceNeuve * dt,
+      );
+
+      const spawnConsulat = Math.min(deficit, Math.floor(this.consulatCarry));
+      const spawnPlaceNeuve = Math.min(
+        Math.max(0, deficit - spawnConsulat),
+        Math.floor(this.placeNeuveCarry),
+      );
+
+      this.consulatCarry = Math.max(0, this.consulatCarry - spawnConsulat);
+      this.placeNeuveCarry = Math.max(0, this.placeNeuveCarry - spawnPlaceNeuve);
+      this.extQueueConsulat = Math.max(0, this.extQueueConsulat - spawnConsulat);
+      this.extQueuePlaceNeuve = Math.max(0, this.extQueuePlaceNeuve - spawnPlaceNeuve);
+
+      this.stairCarry += sample.inflow * 0.25 * demandScale;
+      const spawnStairs = Math.min(
+        Math.max(0, deficit - spawnConsulat - spawnPlaceNeuve),
+        Math.floor(this.stairCarry),
+      );
+      this.stairCarry = Math.max(0, this.stairCarry - spawnStairs);
+
+      let cRem = spawnConsulat;
+      let pRem = spawnPlaceNeuve;
+      let sRem = spawnStairs;
+
+      for (let i = 0; i < MAX_AGENTS && (cRem > 0 || pRem > 0 || sRem > 0); i++) {
+        if (this.state[i] !== 0) continue;
+        if (cRem > 0) {
+          this.spawnAgentAtPortal(i, 'consulat', sample, params);
+          this.doorEntriesConsulat++;
+          cRem--;
+        } else if (pRem > 0) {
+          this.spawnAgentAtPortal(i, 'place_neuve', sample, params);
+          this.doorEntriesPlaceNeuve++;
+          pRem--;
+        } else if (sRem > 0) {
+          this.spawnAgentAtPortal(i, 'stairs', sample, params);
+          this.stairEntries++;
+          sRem--;
         }
+        active++;
       }
-    } else if (shouldDrain) {
-      // Gently ask a small fraction of excess stopped agents to stand up and walk out
+    } else {
+      // Interior already at/above target -> door resistance backs up into external queue
+      this.consulatCarry = 0;
+      this.placeNeuveCarry = 0;
       const excess = active - targetCount;
-      const nudgeCap = Math.max(1, Math.ceil(excess * 0.012));
-      let nudged = 0;
-      for (let i = 0; i < MAX_AGENTS && nudged < nudgeCap; i++) {
-        if (this.state[i] === 2 && this.rand() < 0.04) {
-          this.sendAgentToExit(i);
-          nudged++;
+      if (shouldDrain) {
+        const nudgeCap = Math.max(1, Math.ceil(excess * 0.012));
+        let nudged = 0;
+        for (let i = 0; i < MAX_AGENTS && nudged < nudgeCap; i++) {
+          if ((this.state[i] === 2 || this.state[i] === 3) && this.rand() < 0.04) {
+            this.sendAgentToExit(i);
+            nudged++;
+          }
         }
       }
     }
@@ -486,8 +1024,6 @@ export class CrowdSimulation {
       const y0 = this.y[i];
 
       if (st === 2) {
-        // Truly stopped at bench / stand / bar / podium!
-        // Keep dwellTimer in visual-time (normalized by transportScale so user sliders stay intuitive)
         this.dwellTimer[i] -= dt / Math.max(1, transportScale * 0.65);
         this.vx[i] = 0;
         this.vy[i] = 0;
@@ -495,7 +1031,6 @@ export class CrowdSimulation {
 
         const dest = ALL_DESTINATIONS[this.destIdx[i]];
         if (dest === 'traiteur' || dest === 'mullers') {
-          // Slow, subtle step forward in queue line (clearly waiting, not flying)
           const stepPulse = Math.sin(this.simClockSec * 1.5 + this.phase[i]);
           if (stepPulse > 0.85) {
             const nx = x0 + 0.12 * dt;
@@ -504,7 +1039,45 @@ export class CrowdSimulation {
         }
 
         if (this.dwellTimer[i] <= 0) {
-          this.transitionAgent(i, sample, shouldDrain);
+          this.transitionAgent(i, sample, params, shouldDrain);
+        }
+        continue;
+      }
+
+      if (st === 3) {
+        // Queued in waiting stock outside a saturated stand
+        this.vx[i] = 0;
+        this.vy[i] = 0;
+        this.speedRatio[i] = 0;
+        this.spilloverAccum++;
+
+        const qIdx = this.queuedStand[i];
+        if (qIdx >= 0 && qIdx < STAND_KEYS.length) {
+          const standKey = STAND_KEYS[qIdx];
+          const cap = this.agentStandCap(standKey, params);
+          if (this.standReserved[qIdx] < cap) {
+            // Slot freed -> promote from waiting queue into active service
+            this.standQueued[qIdx] = Math.max(0, this.standQueued[qIdx] - 1);
+            this.queuedStand[i] = -1;
+            this.standReserved[qIdx]++;
+            this.claimedStand[i] = qIdx;
+
+            const baseDwellSec = this.minutesToVisualSec(params.standWaitMin);
+            if (baseDwellSec <= 0.05) {
+              this.state[i] = 1;
+              this.transitionAgent(i, sample, params, shouldDrain);
+            } else {
+              this.state[i] = 2;
+              this.standWaiting[qIdx]++;
+              this.dwellTimer[i] = baseDwellSec * (0.65 + this.rand() * 0.7);
+            }
+            continue;
+          }
+        }
+
+        this.dwellTimer[i] -= dt / Math.max(1, transportScale * 0.65);
+        if (this.dwellTimer[i] <= 0 || (shouldDrain && this.rand() < 0.03)) {
+          this.sendAgentToExit(i);
         }
         continue;
       }
@@ -516,38 +1089,91 @@ export class CrowdSimulation {
       let distToTarget = 10;
 
       const [fx, fy, fd] = sampleFlowVector(this.fields, dest, x0, y0);
-      if (this.hasAnchor[i] === 1) {
+      if (dest === 'benches') {
+        const bIdx = this.claimedBench[i];
+        if (
+          bIdx < 0 ||
+          bIdx >= this.floorplan.benches.length ||
+          !this.floorplan.benches[bIdx].active ||
+          this.seatsByBench[bIdx].length === 0
+        ) {
+          this.releaseReservations(i);
+          const ok = this.assignAnchor(i, 'benches', params);
+          if (!ok) this.redirectFromFullBenches(i, params);
+          continue;
+        }
+
+        const [bfx, bfy, bfd] = sampleBenchFlowVector(
+          this.fields,
+          bIdx,
+          this.seatsByBench[bIdx],
+          x0,
+          y0,
+        );
+
+        if (bfd >= 1e8) {
+          this.releaseReservations(i);
+          const ok = this.assignAnchor(i, 'benches', params);
+          if (!ok) this.redirectFromFullBenches(i, params);
+          continue;
+        }
+
+        let dx = this.anchorX[i] - x0;
+        let dy = this.anchorY[i] - y0;
+        let dAnchor = Math.hypot(dx, dy);
+
+        // If arrived at an accessible side of the reserved bench while anchor is on the opposite side,
+        // snap to the nearest LOS-clear seat on this same bench.
+        if (
+          bfd < 0.65 &&
+          (dAnchor >= 0.85 || !hasLineOfSight(this.fields, x0, y0, this.anchorX[i], this.anchorY[i]))
+        ) {
+          const nearSeat = this.findNearestSeat(bIdx, x0, y0, true);
+          if (nearSeat) {
+            this.anchorX[i] = nearSeat.x;
+            this.anchorY[i] = nearSeat.y;
+            dx = nearSeat.x - x0;
+            dy = nearSeat.y - y0;
+            dAnchor = Math.hypot(dx, dy);
+          }
+        }
+
+        // Progress watchdog to release reservations if an agent cannot progress
+        if (bfd < this.lastTargetDist[i] - 0.15 || dAnchor < 1.0) {
+          this.lastTargetDist[i] = bfd;
+          this.stuckTimer[i] = 0;
+        } else {
+          this.stuckTimer[i] += dt;
+          if (this.stuckTimer[i] > 6.0) {
+            this.releaseReservations(i);
+            const ok = this.assignAnchor(i, 'benches', params);
+            if (!ok) this.redirectFromFullBenches(i, params);
+            continue;
+          }
+        }
+
+        if (dAnchor < 1.35 && hasLineOfSight(this.fields, x0, y0, this.anchorX[i], this.anchorY[i])) {
+          dirX = dx / Math.max(0.01, dAnchor);
+          dirY = dy / Math.max(0.01, dAnchor);
+          distToTarget = dAnchor;
+        } else {
+          dirX = bfx;
+          dirY = bfy;
+          distToTarget = Math.max(dAnchor, bfd);
+        }
+      } else if (this.hasAnchor[i] === 1) {
         const dx = this.anchorX[i] - x0;
         const dy = this.anchorY[i] - y0;
         const dAnchor = Math.hypot(dx, dy);
 
-        if (dest === 'benches') {
-          // Follow flow field into the bench zone, then glide along aisles toward seat
-          if (dAnchor < 1.8) {
-            dirX = dx / Math.max(0.01, dAnchor);
-            dirY = dy / Math.max(0.01, dAnchor);
-            distToTarget = dAnchor;
-          } else if (fd < 0.9) {
-            // Inside bench zone: steer along aisle toward seat, and sit if close to any bench edge
-            dirX = dx / Math.max(0.01, dAnchor);
-            dirY = dy / Math.max(0.01, dAnchor);
-            distToTarget = dAnchor < 2.6 ? 0.5 : dAnchor;
-          } else {
-            dirX = fx;
-            dirY = fy;
-            distToTarget = fd;
-          }
+        if (dAnchor < 2.6 && hasLineOfSight(this.fields, x0, y0, this.anchorX[i], this.anchorY[i])) {
+          dirX = dx / Math.max(0.01, dAnchor);
+          dirY = dy / Math.max(0.01, dAnchor);
+          distToTarget = dAnchor;
         } else {
-          // Stands (Traiteur / Müller's / Bar / Podium / Services)
-          if (dAnchor < 2.8) {
-            dirX = dx / Math.max(0.01, dAnchor);
-            dirY = dy / Math.max(0.01, dAnchor);
-            distToTarget = dAnchor;
-          } else {
-            dirX = fx;
-            dirY = fy;
-            distToTarget = fd < 0.6 ? 0.5 : dAnchor;
-          }
+          dirX = fx;
+          dirY = fy;
+          distToTarget = dAnchor;
         }
       } else {
         dirX = fx;
@@ -642,7 +1268,6 @@ export class CrowdSimulation {
         steerY /= sLen;
       }
 
-      // Weidmann congestion braking
       const localCount = dens[cell];
       const rho = localCount / Math.max(0.8, 1.35 * params.exaggeration);
       const congestionFactor = Math.max(0.20, 1 / (1 + 0.14 * Math.pow(rho, 1.35)));
@@ -678,24 +1303,75 @@ export class CrowdSimulation {
       speedRatioSum += congestionFactor;
       walkingCount++;
 
-      // Arrival check
-      const arriveDist = this.hasAnchor[i] === 1 ? 0.85 : 1.15;
-      if (distToTarget < arriveDist) {
+      // Arrival check (verified against real distance & line of sight)
+      let arrived = false;
+      if (dest === 'benches') {
+        const postDist = Math.hypot(this.anchorX[i] - this.x[i], this.anchorY[i] - this.y[i]);
+        arrived =
+          this.claimedBench[i] >= 0 &&
+          postDist < 0.85 &&
+          !this.isBlocked(this.x[i], this.y[i]) &&
+          hasLineOfSight(this.fields, this.x[i], this.y[i], this.anchorX[i], this.anchorY[i]);
+      } else if (this.hasAnchor[i] === 1) {
+        const postDist = Math.hypot(this.anchorX[i] - this.x[i], this.anchorY[i] - this.y[i]);
+        arrived =
+          (postDist < 0.95 &&
+            !this.isBlocked(this.x[i], this.y[i]) &&
+            hasLineOfSight(this.fields, this.x[i], this.y[i], this.anchorX[i], this.anchorY[i])) ||
+          (fd < 0.5 && !this.isBlocked(this.x[i], this.y[i]));
+      } else {
+        arrived = distToTarget < 1.15;
+      }
+
+      if (arrived) {
         if (dest === 'consulat' || dest === 'place_neuve' || dest === 'e1' || dest === 'e2') {
-          if (active <= targetCount) {
-            this.spawnAgentAtEntry(i, sample);
+          // Exit cleanly; replacement admissions go through hydraulic door conductance on next step
+          this.releaseReservations(i);
+          this.state[i] = 0;
+          active--;
+        } else if (dest === 'benches') {
+          const baseDwellSec = this.minutesToVisualSec(params.seatDurationMin);
+          if (baseDwellSec <= 0.05) {
+            this.transitionAgent(i, sample, params, shouldDrain);
           } else {
-            this.state[i] = 0;
-            active--;
+            this.state[i] = 2;
+            this.vx[i] = 0;
+            this.vy[i] = 0;
+            this.speedRatio[i] = 0;
+            if (this.claimedBench[i] >= 0) this.benchSeated[this.claimedBench[i]]++;
+            this.dwellTimer[i] = baseDwellSec * (0.65 + this.rand() * 0.7);
           }
         } else {
-          // Stop cleanly at seat / stand / bar / podium
-          this.state[i] = 2;
-          this.vx[i] = 0;
-          this.vy[i] = 0;
-          this.speedRatio[i] = 0;
-          const baseDwell = dest === 'benches' ? params.seatDurationSec : params.standWaitSec;
-          this.dwellTimer[i] = Math.max(0.4, baseDwell * (0.6 + this.rand() * 0.8));
+          // Stand arrival: enforce finite capacity via waiting queue (state = 3)
+          const sIdx = STAND_KEY_TO_IDX[dest];
+          const cap = this.agentStandCap(dest, params);
+          if (this.claimedStand[i] !== sIdx && this.standReserved[sIdx] < cap) {
+            this.standReserved[sIdx]++;
+            this.claimedStand[i] = sIdx;
+          }
+
+          const baseDwellSec = this.minutesToVisualSec(params.standWaitMin);
+          if (this.claimedStand[i] === sIdx) {
+            if (baseDwellSec <= 0.05) {
+              this.transitionAgent(i, sample, params, shouldDrain);
+            } else {
+              this.state[i] = 2;
+              this.vx[i] = 0;
+              this.vy[i] = 0;
+              this.speedRatio[i] = 0;
+              this.standWaiting[sIdx]++;
+              this.dwellTimer[i] = baseDwellSec * (0.65 + this.rand() * 0.7);
+            }
+          } else {
+            // Stand saturated -> enter waiting stock (state = 3) until a slot frees up
+            this.state[i] = 3;
+            this.queuedStand[i] = sIdx;
+            this.standQueued[sIdx]++;
+            this.vx[i] = 0;
+            this.vy[i] = 0;
+            this.speedRatio[i] = 0;
+            this.dwellTimer[i] = Math.max(4.0, baseDwellSec * 1.5) * (0.7 + this.rand() * 0.6);
+          }
         }
       }
     }

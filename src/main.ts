@@ -5,10 +5,10 @@ import {
   sampleTimelineAt,
 } from './data/escaladeModel';
 import {
-  ReelRecordHandle,
+  Mp4Preset,
   downloadCanvasPng,
+  exportMp4Video,
   exportPngSequence,
-  startWebmRecording,
 } from './export/recorder';
 import { AspectMode, CadRenderer } from './render/cadRenderer';
 import {
@@ -47,16 +47,19 @@ const state = {
   heatmapOpacity: 0.55,
   trailDecay: 0.96,
   intensity: 1.15,
+  showCapacity: true,
   showFlowVectors: false,
   editMode: false,
   hoveredBenchId: null as string | null,
   isExporting: false,
   simParams: {
     exaggeration: 1.35,
-    standWaitSec: 3.2,
-    seatDurationSec: 5.5,
+    standWaitMin: 6,
+    seatDurationMin: 14,
     flockingStrength: 0.8,
     speedMultiplier: 8640,
+    capacityScale: 1.0,
+    doorConductance: 1.0,
   } as SimParams,
 };
 
@@ -65,7 +68,7 @@ function syncSpeedToSim(): void {
 }
 syncSpeedToSim();
 
-let activeRecorder: ReelRecordHandle | null = null;
+let cancelExportRequested = false;
 
 // Seed initial crowd
 sim.scrubTo(sampleTimelineAt(timeline, state.timeMin), state.simParams);
@@ -82,6 +85,7 @@ const btnPlay = document.getElementById('btnPlay') as HTMLButtonElement;
 const btnReset = document.getElementById('btnReset') as HTMLButtonElement;
 const timeSlider = document.getElementById('timeSlider') as HTMLInputElement;
 const toggleEditMode = document.getElementById('toggleEditMode') as HTMLInputElement;
+const toggleCapacity = document.getElementById('toggleCapacity') as HTMLInputElement;
 const toggleFlowVectors = document.getElementById('toggleFlowVectors') as HTMLInputElement;
 const editHint = document.getElementById('editHint') as HTMLDivElement;
 const exportBadge = document.getElementById('exportBadge') as HTMLDivElement;
@@ -90,6 +94,8 @@ const exportStatus = document.getElementById('exportStatus') as HTMLSpanElement;
 const sliderStandWait = document.getElementById('sliderStandWait') as HTMLInputElement;
 const sliderSeatDur = document.getElementById('sliderSeatDur') as HTMLInputElement;
 const sliderFlock = document.getElementById('sliderFlock') as HTMLInputElement;
+const sliderCapScale = document.getElementById('sliderCapScale') as HTMLInputElement;
+const sliderDoorCond = document.getElementById('sliderDoorCond') as HTMLInputElement;
 const sliderExag = document.getElementById('sliderExag') as HTMLInputElement;
 const sliderHmOpacity = document.getElementById('sliderHmOpacity') as HTMLInputElement;
 const sliderTrail = document.getElementById('sliderTrail') as HTMLInputElement;
@@ -98,16 +104,21 @@ const sliderGlow = document.getElementById('sliderGlow') as HTMLInputElement;
 const valStandWait = document.getElementById('valStandWait') as HTMLSpanElement;
 const valSeatDur = document.getElementById('valSeatDur') as HTMLSpanElement;
 const valFlock = document.getElementById('valFlock') as HTMLSpanElement;
+const valCapScale = document.getElementById('valCapScale') as HTMLSpanElement;
+const valDoorCond = document.getElementById('valDoorCond') as HTMLSpanElement;
 const valExag = document.getElementById('valExag') as HTMLSpanElement;
 const valHmOpacity = document.getElementById('valHmOpacity') as HTMLSpanElement;
 const valTrail = document.getElementById('valTrail') as HTMLSpanElement;
 const valGlow = document.getElementById('valGlow') as HTMLSpanElement;
 
 const btnRotate = document.getElementById('btnRotate') as HTMLButtonElement;
-const btnRecordReel = document.getElementById('btnRecordReel') as HTMLButtonElement;
+const btnExportWhatsapp = document.getElementById('btnExportWhatsapp') as HTMLButtonElement;
+const btnExportReel = document.getElementById('btnExportReel') as HTMLButtonElement;
 const btnSnapPng = document.getElementById('btnSnapPng') as HTMLButtonElement;
 const btnExportSeq = document.getElementById('btnExportSeq') as HTMLButtonElement;
 
+const mBenchCap = document.getElementById('mBenchCap') as HTMLSpanElement;
+const mExtPressure = document.getElementById('mExtPressure') as HTMLSpanElement;
 const mMaxDensity = document.getElementById('mMaxDensity') as HTMLSpanElement;
 const mPeakPressure = document.getElementById('mPeakPressure') as HTMLSpanElement;
 const mFluidity = document.getElementById('mFluidity') as HTMLSpanElement;
@@ -167,7 +178,7 @@ document.querySelectorAll<HTMLButtonElement>('#layoutPresets button').forEach((b
     const preset = btn.dataset.layout as LayoutPresetId;
     floorplan = createFloorplan(preset);
     flowFields = buildFlowFields(floorplan);
-    sim.setFloorplan(floorplan, flowFields);
+    sim.setFloorplan(floorplan, flowFields, state.simParams);
     sim.clearHeatmaps();
     particleRenderer.clearTrails();
 
@@ -213,23 +224,33 @@ compositeCanvas.addEventListener('click', (ev) => {
   if (!hit) return;
   hit.active = !hit.active;
   flowFields = buildFlowFields(floorplan);
-  sim.setFloorplan(floorplan, flowFields);
+  sim.setFloorplan(floorplan, flowFields, state.simParams);
 });
 
 // Agent behavior controls
 sliderStandWait.addEventListener('input', () => {
-  state.simParams.standWaitSec = Number(sliderStandWait.value);
-  valStandWait.textContent = `${state.simParams.standWaitSec.toFixed(1)} s`;
+  state.simParams.standWaitMin = Number(sliderStandWait.value);
+  valStandWait.textContent = `${state.simParams.standWaitMin} min éq.`;
 });
 
 sliderSeatDur.addEventListener('input', () => {
-  state.simParams.seatDurationSec = Number(sliderSeatDur.value);
-  valSeatDur.textContent = `${state.simParams.seatDurationSec.toFixed(1)} s`;
+  state.simParams.seatDurationMin = Number(sliderSeatDur.value);
+  valSeatDur.textContent = `${state.simParams.seatDurationMin} min éq.`;
 });
 
 sliderFlock.addEventListener('input', () => {
   state.simParams.flockingStrength = Number(sliderFlock.value);
   valFlock.textContent = state.simParams.flockingStrength.toFixed(2);
+});
+
+sliderCapScale.addEventListener('input', () => {
+  state.simParams.capacityScale = Number(sliderCapScale.value);
+  valCapScale.textContent = `${state.simParams.capacityScale.toFixed(2)}×`;
+});
+
+sliderDoorCond.addEventListener('input', () => {
+  state.simParams.doorConductance = Number(sliderDoorCond.value);
+  valDoorCond.textContent = `${state.simParams.doorConductance.toFixed(2)}×`;
 });
 
 sliderExag.addEventListener('input', () => {
@@ -278,6 +299,10 @@ sliderGlow.addEventListener('input', () => {
   valGlow.textContent = state.intensity.toFixed(2);
 });
 
+toggleCapacity.addEventListener('change', () => {
+  state.showCapacity = toggleCapacity.checked;
+});
+
 toggleFlowVectors.addEventListener('change', () => {
   state.showFlowVectors = toggleFlowVectors.checked;
 });
@@ -306,41 +331,70 @@ btnSnapPng.addEventListener('click', () => {
   downloadCanvasPng(compositeCanvas, name);
 });
 
-btnRecordReel.addEventListener('click', () => {
-  if (activeRecorder) {
-    activeRecorder.stop();
+async function runMp4Export(preset: Mp4Preset, btn: HTMLButtonElement, idleLabel: string): Promise<void> {
+  if (state.isExporting) {
+    cancelExportRequested = true;
     return;
   }
 
-  // Record the full 3 days (48h) in 20 seconds (×8640)
-  const prevSpeed = state.speedMultiplier;
+  state.isExporting = true;
+  cancelExportRequested = false;
   const prevPlaying = state.playing;
-  state.playing = true;
-  state.speedMultiplier = 8640;
+  const prevSpeed = state.speedMultiplier;
+  state.playing = false;
+
+  // Deterministic full 48h cycle in 20s (×8640)
+  const durationSec = 20;
+  state.speedMultiplier = (TOTAL_MINUTES * 60) / durationSec;
   syncSpeedToSim();
-  jumpToTime(30);
+  jumpToTime(0);
 
   exportBadge.hidden = false;
-  exportStatus.textContent = 'REC 20s · 0%';
-  btnRecordReel.textContent = 'STOP REC';
-  btnRecordReel.classList.add('active');
+  exportStatus.textContent = `MP4 ${preset.toUpperCase()} · 0%`;
+  btn.textContent = 'ANNULER EXPORT';
+  btn.classList.add('active');
 
-  activeRecorder = startWebmRecording(
-    compositeCanvas,
-    20_000,
-    (pct) => {
-      exportStatus.textContent = `REC 20s · ${pct}%`;
+  const result = await exportMp4Video(compositeCanvas, {
+    preset,
+    durationSec,
+    stepAndRender: (_frameIdx, fps) => {
+      // Always step physics at 1/60s (twice per frame for 30fps) so trails & flow stay identical
+      const subFrames = fps === 30 ? 2 : 1;
+      const physDt = 1 / 60;
+      for (let s = 0; s < subFrames; s++) {
+        state.timeMin = (state.timeMin + (physDt * state.speedMultiplier) / 60) % TOTAL_MINUTES;
+        const sample = sampleTimelineAt(timeline, state.timeMin);
+        sim.step(physDt, sample, state.simParams);
+        renderFrame(sample);
+      }
+      timeSlider.value = String(Math.floor(state.timeMin));
     },
-    () => {
-      activeRecorder = null;
-      state.speedMultiplier = prevSpeed;
-      syncSpeedToSim();
-      state.playing = prevPlaying;
-      exportBadge.hidden = true;
-      btnRecordReel.textContent = 'REC WEBM 20s (48H)';
-      btnRecordReel.classList.remove('active');
+    onProgress: (pct) => {
+      exportStatus.textContent = `MP4 ${preset.toUpperCase()} · ${pct}%`;
     },
-  );
+    shouldCancel: () => cancelExportRequested,
+  });
+
+  if (!result.ok && result.error) {
+    alert(result.error);
+  }
+
+  state.speedMultiplier = prevSpeed;
+  syncSpeedToSim();
+  state.playing = prevPlaying;
+  state.isExporting = false;
+  cancelExportRequested = false;
+  exportBadge.hidden = true;
+  btn.textContent = idleLabel;
+  btn.classList.remove('active');
+}
+
+btnExportWhatsapp.addEventListener('click', () => {
+  void runMp4Export('whatsapp', btnExportWhatsapp, 'MP4 WHATSAPP · 30fps (20s)');
+});
+
+btnExportReel.addEventListener('click', () => {
+  void runMp4Export('reel', btnExportReel, 'MP4 REEL HD · 60fps (20s)');
 });
 
 btnExportSeq.addEventListener('click', async () => {
@@ -397,6 +451,7 @@ function renderFrame(sample = sampleTimelineAt(timeline, state.timeMin)): void {
       heatmapMetric: state.heatmapMetric,
       heatmapPalette: state.heatmapPalette,
       heatmapOpacity: state.heatmapOpacity,
+      showCapacity: state.showCapacity,
       showFlowVectors: state.showFlowVectors,
       editMode: state.editMode,
       hoveredBenchId: state.hoveredBenchId,
@@ -432,6 +487,8 @@ function loop(now: number): void {
       const fps = fpsAcc > 0 ? Math.round(fpsFrames / fpsAcc) : 60;
       mFps.textContent = String(fps);
       mAgents.textContent = String(sim.metrics.activeAgents);
+      mBenchCap.textContent = `${sim.metrics.benchFillPct}% (${sim.metrics.benchOccupied}/${sim.metrics.benchCapacity})`;
+      mExtPressure.textContent = `C:${sim.metrics.extPressureConsulat} · PN:${sim.metrics.extPressurePlaceNeuve}`;
       mMaxDensity.textContent = `${sim.metrics.maxDensity.toFixed(1)} p/m²`;
       mPeakPressure.textContent = `${sim.metrics.peakPressure.toFixed(2)} P`;
       mFluidity.textContent = `${sim.metrics.fluidity}%`;

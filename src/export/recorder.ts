@@ -1,3 +1,5 @@
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
+
 export function downloadCanvasPng(canvas: HTMLCanvasElement, filename: string): void {
   canvas.toBlob((blob) => {
     if (!blob) return;
@@ -10,70 +12,172 @@ export function downloadCanvasPng(canvas: HTMLCanvasElement, filename: string): 
   }, 'image/png');
 }
 
-export interface ReelRecordHandle {
-  stop: () => void;
+export type Mp4Preset = 'whatsapp' | 'reel';
+
+export interface Mp4ExportOptions {
+  preset: Mp4Preset;
+  durationSec: number;
+  stepAndRender: (frameIndex: number, fps: number) => void;
+  onProgress: (pct: number, frame: number, total: number) => void;
+  shouldCancel: () => boolean;
 }
 
-export function startWebmRecording(
-  canvas: HTMLCanvasElement,
-  durationMs: number,
-  onProgress: (pct: number) => void,
-  onFinish: () => void,
-): ReelRecordHandle {
-  const stream = canvas.captureStream(60);
-  const mimeCandidates = [
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
-  const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+const H264_CANDIDATES = [
+  'avc1.4d002a', // Main Profile Level 4.2 (best WhatsApp + Instagram + iOS/Android compatibility)
+  'avc1.42E028', // Constrained Baseline Level 4.0
+  'avc1.64002a', // High Profile Level 4.2
+];
 
-  const recorder = new MediaRecorder(stream, {
-    ...(mimeType ? { mimeType } : {}),
-    videoBitsPerSecond: 14_000_000,
+async function pickSupportedH264Config(
+  width: number,
+  height: number,
+  fps: number,
+  bitrate: number,
+): Promise<VideoEncoderConfig | null> {
+  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
+    return null;
+  }
+
+  for (const codec of H264_CANDIDATES) {
+    const config: VideoEncoderConfig = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      avc: { format: 'avc' },
+      hardwareAcceleration: 'prefer-hardware',
+    };
+    try {
+      const support = await VideoEncoder.isConfigSupported(config);
+      if (support.supported) return config;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Fallback without hardware preference
+  for (const codec of H264_CANDIDATES) {
+    const config: VideoEncoderConfig = {
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      avc: { format: 'avc' },
+    };
+    try {
+      const support = await VideoEncoder.isConfigSupported(config);
+      if (support.supported) return config;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Deterministic MP4 (H.264 + faststart) exporter using WebCodecs + mp4-muxer.
+ * Produces standard yuv420p H.264 MP4 files compatible with WhatsApp & Instagram Reels.
+ */
+export async function exportMp4Video(
+  canvas: HTMLCanvasElement,
+  opts: Mp4ExportOptions,
+): Promise<{ ok: boolean; error?: string }> {
+  const width = canvas.width;
+  const height = canvas.height;
+  const fps = opts.preset === 'whatsapp' ? 30 : 60;
+  const bitrate = opts.preset === 'whatsapp' ? 5_200_000 : 10_500_000;
+  const totalFrames = Math.round(opts.durationSec * fps);
+
+  const encoderConfig = await pickSupportedH264Config(width, height, fps, bitrate);
+  if (!encoderConfig) {
+    return {
+      ok: false,
+      error: 'WebCodecs H.264 non supporté par ce navigateur (utiliser Chrome, Edge ou Safari récent).',
+    };
+  }
+
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: {
+      codec: 'avc',
+      width,
+      height,
+    },
+    fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset',
   });
 
-  const chunks: BlobPart[] = [];
-  recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-  };
+  let encodeError: string | null = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => {
+      muxer.addVideoChunk(chunk, meta);
+    },
+    error: (err) => {
+      encodeError = err.message || 'Erreur VideoEncoder';
+    },
+  });
 
-  const startedAt = performance.now();
-  let stopped = false;
+  encoder.configure(encoderConfig);
 
-  const timer = window.setInterval(() => {
-    const elapsed = performance.now() - startedAt;
-    const pct = Math.min(100, Math.round((elapsed / durationMs) * 100));
-    onProgress(pct);
-    if (elapsed >= durationMs && !stopped) {
-      stop();
+  const frameDurationUs = Math.round(1_000_000 / fps);
+  const keyFrameInterval = fps * 2; // Keyframe every 2s for crisp mobile seeking
+
+  for (let i = 0; i < totalFrames; i++) {
+    if (opts.shouldCancel() || encodeError) break;
+
+    opts.stepAndRender(i, fps);
+
+    // Backpressure: wait briefly if hardware encoder queue builds up
+    while (encoder.encodeQueueSize > 6 && !encodeError) {
+      await new Promise((r) => setTimeout(r, 8));
     }
-  }, 120);
+    if (encodeError) break;
 
-  recorder.onstop = () => {
-    window.clearInterval(timer);
-    const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `escaladexpo_reel_${Date.now()}.webm`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-    onFinish();
-  };
+    const frame = new VideoFrame(canvas, {
+      timestamp: i * frameDurationUs,
+      duration: frameDurationUs,
+    });
+    encoder.encode(frame, { keyFrame: i % keyFrameInterval === 0 });
+    frame.close();
 
-  recorder.start(250);
-
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    window.clearInterval(timer);
-    if (recorder.state !== 'inactive') {
-      recorder.stop();
+    if (i % 3 === 0 || i === totalFrames - 1) {
+      const pct = Math.round(((i + 1) / totalFrames) * 100);
+      opts.onProgress(pct, i + 1, totalFrames);
+      await new Promise((r) => setTimeout(r, 0));
     }
-  };
+  }
 
-  return { stop };
+  if (encodeError) {
+    try {
+      encoder.close();
+    } catch {
+      // ignore
+    }
+    return { ok: false, error: encodeError };
+  }
+
+  await encoder.flush();
+  encoder.close();
+
+  if (opts.shouldCancel()) {
+    return { ok: false };
+  }
+
+  muxer.finalize();
+  const blob = new Blob([target.buffer], { type: 'video/mp4' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const tag = opts.preset === 'whatsapp' ? 'whatsapp_30fps' : 'reel_60fps';
+  a.download = `escaladexpo_${tag}_${width}x${height}.mp4`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2500);
+
+  return { ok: true };
 }
 
 interface DirHandleLike {
@@ -87,8 +191,6 @@ interface DirHandleLike {
 
 /**
  * Deterministic frame-by-frame PNG sequence export.
- * Uses File System Access API when available (Chrome/Edge on macOS),
- * or falls back to a short 12-frame keyframe batch download.
  */
 export async function exportPngSequence(
   canvas: HTMLCanvasElement,
@@ -104,7 +206,7 @@ export async function exportPngSequence(
     try {
       dirHandle = await picker();
     } catch {
-      return; // User canceled picker
+      return;
     }
 
     for (let i = 0; i < totalFrames; i++) {
@@ -120,7 +222,6 @@ export async function exportPngSequence(
         await writable.close();
       }
       onProgress(i + 1, totalFrames);
-      // Yield to browser UI every 4 frames
       if (i % 4 === 0) {
         await new Promise((r) => setTimeout(r, 0));
       }
@@ -128,7 +229,6 @@ export async function exportPngSequence(
     return;
   }
 
-  // Fallback for browsers without showDirectoryPicker: export 12 evenly spaced keyframes
   const fallbackCount = Math.min(12, totalFrames);
   const stride = Math.max(1, Math.floor(totalFrames / fallbackCount));
   for (let k = 0; k < fallbackCount; k++) {

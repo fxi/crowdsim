@@ -12,6 +12,16 @@ export type DestinationId =
   | 'benches'
   | 'services';
 
+export type StandCapacityKey = 'traiteur' | 'mullers' | 'bar' | 'podium' | 'services';
+
+export const STAND_CAPACITIES: Record<StandCapacityKey, number> = {
+  traiteur: 85,
+  mullers: 50,
+  bar: 150,
+  podium: 110,
+  services: 35,
+};
+
 export interface Rect {
   x: number;
   y: number;
@@ -27,12 +37,14 @@ export interface StructureBlock extends Rect {
   solid: boolean;
   dashed?: boolean;
   category: 'food' | 'bar' | 'stage' | 'stairs' | 'service' | 'queue' | 'tech';
+  capacityKey?: StandCapacityKey;
 }
 
 export interface BenchBlock extends Rect {
   id: string;
   active: boolean;
   segments: number;
+  capacity: number;
   orientation: 'vertical' | 'horizontal';
 }
 
@@ -42,12 +54,17 @@ export interface DoorSpec {
   x: number;
   y: number;
   width: number;
+  maxThroughputPerMin: number;
   side: 'north' | 'south';
 }
 
 export interface Point2D {
   x: number;
   y: number;
+}
+
+export interface BenchSeatPoint extends Point2D {
+  benchIndex: number;
 }
 
 export interface Floorplan {
@@ -85,6 +102,7 @@ function createBaseStructures(): StructureBlock[] {
       h: 12.6,
       solid: true,
       category: 'food',
+      capacityKey: 'traiteur',
     },
     {
       id: 'logistique',
@@ -128,6 +146,7 @@ function createBaseStructures(): StructureBlock[] {
       h: 14.2,
       solid: true,
       category: 'stage',
+      capacityKey: 'podium',
     },
     {
       id: 'prepa-podium',
@@ -150,6 +169,7 @@ function createBaseStructures(): StructureBlock[] {
       h: 15.8,
       solid: true,
       category: 'bar',
+      capacityKey: 'bar',
     },
     {
       id: 'mullers',
@@ -161,6 +181,7 @@ function createBaseStructures(): StructureBlock[] {
       h: 4.4,
       solid: true,
       category: 'food',
+      capacityKey: 'mullers',
     },
     {
       id: 'ligne-mullers',
@@ -216,6 +237,7 @@ function createBaseStructures(): StructureBlock[] {
       h: 5.0,
       solid: true,
       category: 'service',
+      capacityKey: 'services',
     },
     {
       id: 'palier-e1',
@@ -257,6 +279,7 @@ function createBenches(preset: LayoutPresetId): BenchBlock[] {
       h: 7.8,
       active,
       segments: 2,
+      capacity: 16,
       orientation: 'vertical',
     });
   }
@@ -282,6 +305,7 @@ function createBenches(preset: LayoutPresetId): BenchBlock[] {
           h: 1.3,
           active: true,
           segments: 2,
+          capacity: 18,
           orientation: 'horizontal',
         });
       }
@@ -313,6 +337,7 @@ function createBenches(preset: LayoutPresetId): BenchBlock[] {
         h: band.h,
         active,
         segments: band.segs,
+        capacity: band.segs * 8,
         orientation: 'vertical',
       });
     }
@@ -326,8 +351,24 @@ export function createFloorplan(preset: LayoutPresetId = 'reference'): Floorplan
   const benches = createBenches(preset);
 
   const doors: DoorSpec[] = [
-    { id: 'consulat', label: 'ENTRÉE · CONSULAT', x: 25.8, y: 0.0, width: 4.8, side: 'north' },
-    { id: 'place_neuve', label: 'ENTRÉE · PLACE NEUVE', x: 22.0, y: TENT_HEIGHT, width: 4.8, side: 'south' },
+    {
+      id: 'consulat',
+      label: 'ENTRÉE · CONSULAT',
+      x: 25.8,
+      y: 0.0,
+      width: 4.8,
+      maxThroughputPerMin: 44,
+      side: 'north',
+    },
+    {
+      id: 'place_neuve',
+      label: 'ENTRÉE · PLACE NEUVE',
+      x: 22.0,
+      y: TENT_HEIGHT,
+      width: 4.8,
+      maxThroughputPerMin: 44,
+      side: 'south',
+    },
   ];
 
   const infoPoints: Point2D[] = [
@@ -367,27 +408,35 @@ export function createFloorplan(preset: LayoutPresetId = 'reference'): Floorplan
   };
 }
 
-export function getBenchSeatPoints(floorplan: Floorplan): Point2D[] {
-  const pts: Point2D[] = [];
-  for (const b of floorplan.benches) {
-    if (!b.active) continue;
+export function getBenchSeatPoints(floorplan: Floorplan): BenchSeatPoint[] {
+  const pts: BenchSeatPoint[] = [];
+  floorplan.benches.forEach((b, benchIndex) => {
+    if (!b.active) return;
     if (b.orientation === 'vertical') {
       const steps = Math.max(3, b.segments * 2);
       for (let i = 0; i < steps; i++) {
         const y = b.y + ((i + 0.5) / steps) * b.h;
-        pts.push({ x: b.x - 0.35, y });
-        pts.push({ x: b.x + b.w + 0.35, y });
+        pts.push({ x: b.x - 0.35, y, benchIndex });
+        pts.push({ x: b.x + b.w + 0.35, y, benchIndex });
       }
     } else {
       const steps = 4;
       for (let i = 0; i < steps; i++) {
         const x = b.x + ((i + 0.5) / steps) * b.w;
-        pts.push({ x, y: b.y - 0.35 });
-        pts.push({ x, y: b.y + b.h + 0.35 });
+        pts.push({ x, y: b.y - 0.35, benchIndex });
+        pts.push({ x, y: b.y + b.h + 0.35, benchIndex });
       }
     }
-  }
+  });
   return pts;
+}
+
+export function getTotalBenchCapacity(floorplan: Floorplan): number {
+  let sum = 0;
+  for (const b of floorplan.benches) {
+    if (b.active) sum += b.capacity;
+  }
+  return sum;
 }
 
 export function hitTestBench(floorplan: Floorplan, wx: number, wy: number): BenchBlock | null {

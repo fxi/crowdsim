@@ -1,4 +1,4 @@
-import { DestinationId, Floorplan, Rect } from './floorplan';
+import { BenchSeatPoint, DestinationId, Floorplan, Rect } from './floorplan';
 
 export const ALL_DESTINATIONS: DestinationId[] = [
   'consulat',
@@ -26,6 +26,11 @@ export const DEST_INDEX: Record<DestinationId, number> = {
   services: 9,
 };
 
+export interface SingleFlowField {
+  dist: Float32Array;
+  vec: Float32Array;
+}
+
 export interface FlowFieldSet {
   cols: number;
   rows: number;
@@ -35,6 +40,8 @@ export interface FlowFieldSet {
   vectors: Record<DestinationId, Float32Array>;
   /** Per destination: distance in meters to target */
   distances: Record<DestinationId, Float32Array>;
+  /** Lazily computed per-bench flow fields indexed by floorplan.benches index */
+  benchFields: (SingleFlowField | null)[];
 }
 
 const SQRT2 = Math.SQRT2;
@@ -121,33 +128,23 @@ function markRectBlocked(
   }
 }
 
-function computeSingleField(
+function computeFieldFromSeeds(
   cols: number,
   rows: number,
   cellSize: number,
   blocked: Uint8Array,
-  targets: Rect[],
-): { dist: Float32Array; vec: Float32Array } {
+  seedIndices: number[],
+): SingleFlowField {
   const total = cols * rows;
   const dist = new Float32Array(total);
   dist.fill(1e9);
 
   const heap = new MinHeap();
-
-  // Seed all walkable cells inside target rectangles
-  for (const rect of targets) {
-    const c0 = Math.max(0, Math.floor(rect.x / cellSize));
-    const c1 = Math.min(cols - 1, Math.floor((rect.x + rect.w) / cellSize));
-    const r0 = Math.max(0, Math.floor(rect.y / cellSize));
-    const r1 = Math.min(rows - 1, Math.floor((rect.y + rect.h) / cellSize));
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        const idx = r * cols + c;
-        if (!blocked[idx] && dist[idx] > 0) {
-          dist[idx] = 0;
-          heap.push(0, idx);
-        }
-      }
+  for (let i = 0; i < seedIndices.length; i++) {
+    const idx = seedIndices[i];
+    if (idx >= 0 && idx < total && !blocked[idx] && dist[idx] > 0) {
+      dist[idx] = 0;
+      heap.push(0, idx);
     }
   }
 
@@ -226,6 +223,31 @@ function computeSingleField(
   return { dist, vec };
 }
 
+function computeSingleField(
+  cols: number,
+  rows: number,
+  cellSize: number,
+  blocked: Uint8Array,
+  targets: Rect[],
+): SingleFlowField {
+  const seeds: number[] = [];
+  for (const rect of targets) {
+    const c0 = Math.max(0, Math.floor(rect.x / cellSize));
+    const c1 = Math.min(cols - 1, Math.floor((rect.x + rect.w) / cellSize));
+    const r0 = Math.max(0, Math.floor(rect.y / cellSize));
+    const r1 = Math.min(rows - 1, Math.floor((rect.y + rect.h) / cellSize));
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const idx = r * cols + c;
+        if (!blocked[idx]) {
+          seeds.push(idx);
+        }
+      }
+    }
+  }
+  return computeFieldFromSeeds(cols, rows, cellSize, blocked, seeds);
+}
+
 export function buildFlowFields(floorplan: Floorplan, cellSize = 0.5): FlowFieldSet {
   const cols = Math.ceil(floorplan.width / cellSize);
   const rows = Math.ceil(floorplan.height / cellSize);
@@ -267,12 +289,99 @@ export function buildFlowFields(floorplan: Floorplan, cellSize = 0.5): FlowField
     distances[dest] = dist;
   }
 
-  return { cols, rows, cellSize, blocked, vectors, distances };
+  const benchFields: (SingleFlowField | null)[] = new Array(floorplan.benches.length).fill(null);
+
+  return { cols, rows, cellSize, blocked, vectors, distances, benchFields };
 }
 
-export function sampleFlowVector(
+export function isPointBlocked(fields: FlowFieldSet, wx: number, wy: number): boolean {
+  const { cols, rows, cellSize, blocked } = fields;
+  const c = Math.floor(wx / cellSize);
+  const r = Math.floor(wy / cellSize);
+  if (c < 0 || c >= cols || r < 0 || r >= rows) return true;
+  return blocked[r * cols + c] === 1;
+}
+
+export function hasLineOfSight(
   fields: FlowFieldSet,
-  dest: DestinationId,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): boolean {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-4) return !isPointBlocked(fields, x1, y1);
+  const step = fields.cellSize * 0.4;
+  const steps = Math.max(1, Math.ceil(dist / step));
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    if (isPointBlocked(fields, x0 + dx * t, y0 + dy * t)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function getAccessibleBenchSeatPoints(
+  floorplan: Floorplan,
+  fields: FlowFieldSet,
+): BenchSeatPoint[] {
+  const { cols, rows, cellSize, blocked } = fields;
+  const distConsulat = fields.distances.consulat;
+  const distPlaceNeuve = fields.distances.place_neuve;
+  const pts: BenchSeatPoint[] = [];
+  const offsets = [0.35, 0.5, 0.65, 0.8, 0.95];
+
+  const tryPushSeat = (
+    edgeX: number,
+    edgeY: number,
+    nx: number,
+    ny: number,
+    benchIndex: number,
+  ): void => {
+    for (let k = 0; k < offsets.length; k++) {
+      const px = edgeX + nx * offsets[k];
+      const py = edgeY + ny * offsets[k];
+      const c = Math.floor(px / cellSize);
+      const r = Math.floor(py / cellSize);
+      if (c < 0 || c >= cols || r < 0 || r >= rows) continue;
+      const idx = r * cols + c;
+      if (blocked[idx]) continue;
+      if (distConsulat[idx] < 1e8 || distPlaceNeuve[idx] < 1e8) {
+        pts.push({ x: px, y: py, benchIndex });
+        return;
+      }
+    }
+  };
+
+  floorplan.benches.forEach((b, benchIndex) => {
+    if (!b.active) return;
+    if (b.orientation === 'vertical') {
+      const steps = Math.max(3, b.segments * 2);
+      for (let i = 0; i < steps; i++) {
+        const y = b.y + ((i + 0.5) / steps) * b.h;
+        tryPushSeat(b.x, y, -1, 0, benchIndex);
+        tryPushSeat(b.x + b.w, y, 1, 0, benchIndex);
+      }
+    } else {
+      const steps = 4;
+      for (let i = 0; i < steps; i++) {
+        const x = b.x + ((i + 0.5) / steps) * b.w;
+        tryPushSeat(x, b.y, 0, -1, benchIndex);
+        tryPushSeat(x, b.y + b.h, 0, 1, benchIndex);
+      }
+    }
+  });
+
+  return pts;
+}
+
+function sampleField(
+  fields: FlowFieldSet,
+  vec: Float32Array,
+  distArr: Float32Array,
   wx: number,
   wy: number,
 ): [number, number, number] {
@@ -285,9 +394,6 @@ export function sampleFlowVector(
   const r1 = Math.min(rows - 1, r0 + 1);
   const fx = Math.max(0, Math.min(1, gx - c0));
   const fy = Math.max(0, Math.min(1, gy - r0));
-
-  const vec = fields.vectors[dest];
-  const distArr = fields.distances[dest];
 
   // Bilinear interpolation across non-blocked neighbors for smooth curved streamlines
   const id00 = r0 * cols + c0;
@@ -331,4 +437,38 @@ export function sampleFlowVector(
   const r = Math.max(0, Math.min(rows - 1, Math.floor(wy / cellSize)));
   const idx = r * cols + c;
   return [vec[idx * 2], vec[idx * 2 + 1], distArr[idx]];
+}
+
+export function sampleFlowVector(
+  fields: FlowFieldSet,
+  dest: DestinationId,
+  wx: number,
+  wy: number,
+): [number, number, number] {
+  return sampleField(fields, fields.vectors[dest], fields.distances[dest], wx, wy);
+}
+
+export function sampleBenchFlowVector(
+  fields: FlowFieldSet,
+  benchIndex: number,
+  seatPoints: BenchSeatPoint[],
+  wx: number,
+  wy: number,
+): [number, number, number] {
+  let bf = fields.benchFields[benchIndex];
+  if (!bf) {
+    const { cols, rows, cellSize, blocked } = fields;
+    const seeds: number[] = [];
+    for (let i = 0; i < seatPoints.length; i++) {
+      const c = Math.floor(seatPoints[i].x / cellSize);
+      const r = Math.floor(seatPoints[i].y / cellSize);
+      if (c >= 0 && c < cols && r >= 0 && r < rows) {
+        const idx = r * cols + c;
+        if (!blocked[idx]) seeds.push(idx);
+      }
+    }
+    bf = computeFieldFromSeeds(cols, rows, cellSize, blocked, seeds);
+    fields.benchFields[benchIndex] = bf;
+  }
+  return sampleField(fields, bf.vec, bf.dist, wx, wy);
 }

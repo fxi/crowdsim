@@ -100,20 +100,20 @@
         <section class="panel-box">
           <div class="box-title">COMPORTEMENT AGENTS</div>
           <div class="box-body">
-            <div class="slider-row">
+            <div class="slider-row" title="Durée relative en temps visuel (découplée de l'horloge timelapse)">
               <div class="slider-head">
                 <span>Attente stands</span>
-                <span class="val-box" id="valStandWait">3.2 s</span>
+                <span class="val-box" id="valStandWait">6 min éq.</span>
               </div>
-              <input type="range" id="sliderStandWait" min="0.5" max="10.0" step="0.1" value="3.2" />
+              <input type="range" id="sliderStandWait" min="0" max="20" step="1" value="6" />
             </div>
 
-            <div class="slider-row">
+            <div class="slider-row" title="Durée relative en temps visuel (découplée de l'horloge timelapse)">
               <div class="slider-head">
                 <span>Temps assis (bancs)</span>
-                <span class="val-box" id="valSeatDur">5.5 s</span>
+                <span class="val-box" id="valSeatDur">14 min éq.</span>
               </div>
-              <input type="range" id="sliderSeatDur" min="1.0" max="15.0" step="0.5" value="5.5" />
+              <input type="range" id="sliderSeatDur" min="5" max="30" step="1" value="14" />
             </div>
 
             <div class="slider-row">
@@ -122,6 +122,22 @@
                 <span class="val-box" id="valFlock">0.80</span>
               </div>
               <input type="range" id="sliderFlock" min="0.0" max="1.5" step="0.05" value="0.80" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Capacité bancs/stands</span>
+                <span class="val-box" id="valCapScale">1.00×</span>
+              </div>
+              <input type="range" id="sliderCapScale" min="0.4" max="2.0" step="0.05" value="1.0" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Débit entrées (conduct.)</span>
+                <span class="val-box" id="valDoorCond">1.00×</span>
+              </div>
+              <input type="range" id="sliderDoorCond" min="0.25" max="1.8" step="0.05" value="1.0" />
             </div>
 
             <div class="slider-row">
@@ -183,6 +199,11 @@
             </div>
 
             <label class="toggle-row">
+              <input type="checkbox" id="toggleCapacity" checked />
+              <span>Remplissage bancs & pression entrées</span>
+            </label>
+
+            <label class="toggle-row">
               <input type="checkbox" id="toggleFlowVectors" />
               <span>Champ de vecteurs</span>
             </label>
@@ -199,9 +220,12 @@
             </div>
 
             <div class="export-actions">
-              <button id="btnRecordReel" class="btn">REC WEBM 20s (48H)</button>
-              <button id="btnSnapPng" class="btn">PNG HD</button>
-              <button id="btnExportSeq" class="btn">SÉQUENCE PNG (360f)</button>
+              <button id="btnExportWhatsapp" class="btn">MP4 WHATSAPP · 30fps (20s)</button>
+              <button id="btnExportReel" class="btn">MP4 REEL HD · 60fps (20s)</button>
+              <div class="row-inline">
+                <button id="btnSnapPng" class="btn">PNG HD</button>
+                <button id="btnExportSeq" class="btn">SÉQ. PNG</button>
+              </div>
             </div>
           </div>
         </section>
@@ -209,8 +233,10 @@
         <section class="panel-box">
           <div class="box-title">TÉLÉMÉTRIE</div>
           <div class="box-body meta-lines">
+            <div><span>Bancs occupés</span><span id="mBenchCap">0% (0/0)</span></div>
+            <div><span>Pression ext.</span><span id="mExtPressure">C:0 · PN:0</span></div>
             <div><span>Densité max</span><span id="mMaxDensity">0.0 p/m²</span></div>
-            <div><span>Pression max</span><span id="mPeakPressure">0.00 P</span></div>
+            <div><span>Pression foule</span><span id="mPeakPressure">0.00 P</span></div>
             <div><span>Fluidité</span><span id="mFluidity">100%</span></div>
             <div><span>Agents / FPS</span><span><span id="mAgents">0</span> · <span id="mFps">60</span></span></div>
           </div>

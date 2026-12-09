@@ -26,6 +26,7 @@ export interface RenderOptions {
   heatmapMetric: HeatmapMetric;
   heatmapPalette: HeatmapPalette;
   heatmapOpacity: number;
+  showCapacity: boolean;
   showFlowVectors: boolean;
   editMode: boolean;
   hoveredBenchId: string | null;
@@ -47,6 +48,31 @@ function fmtNumber(n: number): string {
   return Math.round(n)
     .toString()
     .replace(/\B(?=(\d{3})+(?!\d))/g, "'");
+}
+
+/**
+ * Perceptual capacity fill ramp (0% -> 100%) harmonized with CET-I3:
+ * empty -> cool slate -> technical amber -> alert vermilion at saturation.
+ */
+function fillRatioColor(ratio: number, alphaScale = 1): string {
+  const t = Math.max(0, Math.min(1, ratio));
+  if (t < 0.03) return 'rgba(0, 0, 0, 0)';
+  let r: number;
+  let g: number;
+  let b: number;
+  if (t < 0.5) {
+    const u = t / 0.5;
+    r = Math.round(64 + u * (198 - 64));
+    g = Math.round(132 + u * (158 - 132));
+    b = Math.round(190 + u * (84 - 190));
+  } else {
+    const u = (t - 0.5) / 0.5;
+    r = Math.round(198 + u * (232 - 198));
+    g = Math.round(158 + u * (78 - 158));
+    b = Math.round(84 + u * (54 - 84));
+  }
+  const a = (0.18 + t * 0.64) * alphaScale;
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
 }
 
 export class CadRenderer {
@@ -222,8 +248,8 @@ export class CadRenderer {
       this.drawFlowVectors(ctx, vp, fields);
     }
 
-    // 7. Crisp 1px monochrome CAD architectural plan overlay
-    this.drawArchitecture(ctx, vp, floorplan, opts.editMode, opts.hoveredBenchId);
+    // 7. Crisp 1px monochrome CAD architectural plan overlay (+ capacity fill & entrance pressure)
+    this.drawArchitecture(ctx, vp, floorplan, sim, opts.showCapacity, opts.editMode, opts.hoveredBenchId);
 
     // 8. ZARCUBE-style uniform mono headers, colormap legend & timeline
     if (opts.aspect === '9:16') {
@@ -371,10 +397,13 @@ export class CadRenderer {
     ctx: CanvasRenderingContext2D,
     vp: PlanViewport,
     floorplan: Floorplan,
+    sim: CrowdSimulation,
+    showCapacity: boolean,
     editMode: boolean,
     hoveredBenchId: string | null,
   ): void {
     const hatch = this.getHatchPattern(ctx);
+    const benchFills = sim.getBenchFillRatios();
 
     // Outer tent perimeter (1px crisp white)
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
@@ -391,13 +420,14 @@ export class CadRenderer {
       vp.y - 8,
     );
 
-    // Structures
+    // Structures (+ capacity fill-ratio tint & bottom bar on stands)
     for (const s of floorplan.structures) {
       const r = this.worldRectToScreen(vp, s);
       const rx = Math.round(r.x) + 0.5;
       const ry = Math.round(r.y) + 0.5;
       const rw = Math.round(r.w);
       const rh = Math.round(r.h);
+      const fillRatio = showCapacity && s.capacityKey ? sim.getStandFillRatio(s.capacityKey) : 0;
 
       if (s.solid) {
         ctx.fillStyle = 'rgba(0, 0, 0, 0.84)';
@@ -406,6 +436,13 @@ export class CadRenderer {
           ctx.fillStyle = hatch;
           ctx.fillRect(rx, ry, rw, rh);
         }
+        if (fillRatio > 0.03) {
+          ctx.fillStyle = fillRatioColor(fillRatio, 0.55);
+          ctx.fillRect(rx, ry, rw, rh);
+          // Bottom fill gauge bar inside stand
+          ctx.fillStyle = fillRatioColor(fillRatio, 1.3);
+          ctx.fillRect(rx + 1, ry + rh - 4, Math.max(2, (rw - 2) * fillRatio), 3);
+        }
       }
 
       ctx.save();
@@ -413,7 +450,8 @@ export class CadRenderer {
         ctx.setLineDash([4, 4]);
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
       } else {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.strokeStyle =
+          fillRatio > 0.88 ? 'rgba(235, 100, 72, 0.92)' : 'rgba(255, 255, 255, 0.65)';
       }
       ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
@@ -424,28 +462,32 @@ export class CadRenderer {
       const minDim = Math.min(rw, rh);
       const fontSize = minDim < 38 ? 9.5 : 11;
       ctx.font = `400 ${fontSize}px ${FONT_MONO}`;
-      ctx.fillStyle = s.dashed ? 'rgba(255, 255, 255, 0.48)' : 'rgba(255, 255, 255, 0.84)';
+      ctx.fillStyle = s.dashed ? 'rgba(255, 255, 255, 0.48)' : 'rgba(255, 255, 255, 0.88)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
+      const pctText =
+        showCapacity && s.capacityKey ? `${Math.round(fillRatio * 100)}%` : '';
+
       if (s.sublabel && rh > 34) {
-        ctx.fillText(s.label, cx, cy - 7);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
-        ctx.fillText(s.sublabel, cx, cy + 7);
+        ctx.fillText(s.label, cx, cy - 8);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.54)';
+        ctx.fillText(pctText ? `${s.sublabel} · ${pctText}` : s.sublabel, cx, cy + 7);
       } else {
-        ctx.fillText(s.label, cx, cy);
+        ctx.fillText(pctText ? `${s.label} ${pctText}` : s.label, cx, cy);
       }
     }
 
-    // Benches
-    for (const b of floorplan.benches) {
-      if (!b.active && !editMode) continue;
+    // Benches (mini-reservoirs with live fill-ratio color ramp)
+    floorplan.benches.forEach((b, bIdx) => {
+      if (!b.active && !editMode) return;
       const r = this.worldRectToScreen(vp, b);
       const rx = Math.round(r.x) + 0.5;
       const ry = Math.round(r.y) + 0.5;
       const rw = Math.round(r.w);
       const rh = Math.round(r.h);
       const isHovered = editMode && hoveredBenchId === b.id;
+      const fillRatio = showCapacity ? (benchFills[bIdx] ?? 0) : 0;
 
       ctx.save();
       if (!b.active) {
@@ -453,12 +495,21 @@ export class CadRenderer {
         ctx.strokeStyle = isHovered ? '#FFFFFF' : 'rgba(255, 255, 255, 0.18)';
         ctx.strokeRect(rx, ry, rw, rh);
         ctx.restore();
-        continue;
+        return;
       }
 
-      ctx.fillStyle = isHovered ? 'rgba(255, 255, 255, 0.25)' : 'rgba(0, 0, 0, 0.86)';
+      ctx.fillStyle = isHovered
+        ? 'rgba(255, 255, 255, 0.28)'
+        : fillRatio > 0.03
+          ? fillRatioColor(fillRatio, 0.95)
+          : 'rgba(0, 0, 0, 0.86)';
       ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = isHovered ? '#FFFFFF' : 'rgba(255, 255, 255, 0.48)';
+
+      ctx.strokeStyle = isHovered
+        ? '#FFFFFF'
+        : fillRatio > 0.92
+          ? 'rgba(240, 108, 78, 0.95)'
+          : 'rgba(255, 255, 255, 0.48)';
       ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
 
@@ -481,7 +532,7 @@ export class CadRenderer {
         ctx.stroke();
       }
       ctx.restore();
-    }
+    });
 
     // Info points (i)
     for (const pt of floorplan.infoPoints) {
@@ -500,10 +551,13 @@ export class CadRenderer {
       ctx.fillText('i', sx, sy + 0.5);
     }
 
-    // Doors (pure monochrome white threshold)
+    // Doors + External Pressure Reservoir Gauges
     for (const d of floorplan.doors) {
       const [sx, sy] = this.worldToScreen(vp, d.x, d.y);
       const halfSpan = (d.width * 0.5) * (vp.w / (vp.rotated90 ? vp.worldH : vp.worldW));
+      const extQ =
+        d.id === 'consulat' ? sim.metrics.extPressureConsulat : sim.metrics.extPressurePlaceNeuve;
+      const pRatio = Math.min(1, extQ / 120);
 
       ctx.strokeStyle = '#000000';
       ctx.lineWidth = 3;
@@ -517,7 +571,7 @@ export class CadRenderer {
       }
       ctx.stroke();
 
-      ctx.strokeStyle = '#FFFFFF';
+      ctx.strokeStyle = pRatio > 0.55 ? '#E85A3E' : '#FFFFFF';
       ctx.lineWidth = 2;
       ctx.beginPath();
       if (!vp.rotated90) {
@@ -529,17 +583,32 @@ export class CadRenderer {
       }
       ctx.stroke();
 
-      ctx.font = `500 11px ${FONT_MONO}`;
+      // External pressure bar right outside door
+      if (showCapacity && !vp.rotated90) {
+        const barW = halfSpan * 2;
+        const barH = 5;
+        const barY = d.side === 'north' ? sy - 10 : sy + 5;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx - halfSpan + 0.5, barY + 0.5, barW - 1, barH);
+        if (pRatio > 0.02) {
+          ctx.fillStyle = fillRatioColor(pRatio, 1.35);
+          ctx.fillRect(sx - halfSpan + 1, barY + 1, Math.max(2, (barW - 2) * pRatio), barH - 1);
+        }
+      }
+
+      ctx.font = `500 10.5px ${FONT_MONO}`;
       ctx.fillStyle = '#FFFFFF';
       ctx.textBaseline = 'middle';
+      const doorLabel = showCapacity ? `${d.label} [P:${extQ}]` : d.label;
       if (!vp.rotated90) {
         ctx.textAlign = 'center';
-        const offsetY = d.side === 'north' ? -15 : 15;
-        ctx.fillText(d.label, sx, sy + offsetY);
+        const offsetY = d.side === 'north' ? -20 : 20;
+        ctx.fillText(doorLabel, sx, sy + offsetY);
       } else {
         ctx.textAlign = d.side === 'north' ? 'right' : 'left';
         const offsetX = d.side === 'north' ? -10 : 10;
-        ctx.fillText(d.label, sx + offsetX, sy);
+        ctx.fillText(doorLabel, sx + offsetX, sy);
       }
     }
 
@@ -885,7 +954,7 @@ export class CadRenderer {
     ctx.textAlign = 'right';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
     ctx.fillText(
-      `DENSITÉ MAX ${sim.metrics.maxDensity.toFixed(1)} p/m²  ·  PRESSION ${sim.metrics.peakPressure.toFixed(2)} P  ·  FLUIDITÉ ${sim.metrics.fluidity}%`,
+      `BANCS ${sim.metrics.benchFillPct}%  ·  DENSITÉ ${sim.metrics.maxDensity.toFixed(1)} p/m²  ·  FLUIDITÉ ${sim.metrics.fluidity}%`,
       x + w,
       y + 12,
     );
