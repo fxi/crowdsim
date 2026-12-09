@@ -239,8 +239,9 @@ export class CadRenderer {
       ctx.restore();
     }
 
-    // 5. Composite WebGL2 particle trails layer
+    // 5. Composite WebGL2 particle trails layer (1:1 pixel-perfect, no smoothing)
     ctx.save();
+    ctx.imageSmoothingEnabled = false;
     ctx.globalCompositeOperation = 'screen';
     ctx.drawImage(particleCanvas, vp.x, vp.y, vp.w, vp.h);
     ctx.restore();

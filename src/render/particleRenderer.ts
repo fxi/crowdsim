@@ -15,10 +15,9 @@ const FADE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
 uniform float uDecay;
-in vec2 vUv;
 out vec4 outColor;
 void main() {
-  vec4 c = texture(uTex, vUv);
+  vec4 c = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0);
   // Multiplicative decay + tiny subtractive floor to avoid 8-bit quantization ghosting
   vec3 faded = max(vec3(0.0), c.rgb * uDecay - vec3(0.0022));
   outColor = vec4(faded, 1.0);
@@ -29,15 +28,14 @@ const BLIT_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uTex;
 uniform float uIntensity;
-in vec2 vUv;
 out vec4 outColor;
 void main() {
-  vec3 raw = texture(uTex, vUv).rgb * uIntensity;
-  // Soft filmic compression so high-density corridors bloom cleanly toward white
-  vec3 mapped = vec3(1.0) - exp(-raw * 1.45);
+  vec3 raw = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0).rgb * uIntensity;
+  // Crisp filmic compression preserving 1px streamline contrast
+  vec3 mapped = vec3(1.0) - exp(-raw * 1.55);
   float lum = max(mapped.r, max(mapped.g, mapped.b));
-  mapped = mix(mapped, vec3(1.0), smoothstep(0.75, 1.35, lum) * 0.45);
-  outColor = vec4(mapped, clamp(lum * 1.2, 0.0, 1.0));
+  mapped = mix(mapped, vec3(1.0), smoothstep(0.85, 1.45, lum) * 0.28);
+  outColor = vec4(mapped, clamp(lum * 1.25, 0.0, 1.0));
 }
 `;
 
@@ -46,6 +44,7 @@ in vec2 aWorldPos;
 in vec4 aColor;
 in float aSize;
 uniform vec2 uWorldSize;
+uniform vec2 uResolution;
 uniform float uRotated;
 out vec4 vColor;
 void main() {
@@ -53,8 +52,13 @@ void main() {
   vec2 uv = uRotated > 0.5
     ? vec2(1.0 - norm.y, norm.x)
     : vec2(norm.x, norm.y);
+  // Snap strictly to integer pixel centers for 100% pixel-perfect 1px rasterization
+  vec2 px = floor(uv * uResolution) + 0.5;
   // Flip Y so world y=0 (North/Consulat) is at top of canvas
-  vec2 clip = vec2(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
+  vec2 clip = vec2(
+    (px.x / uResolution.x) * 2.0 - 1.0,
+    (1.0 - px.y / uResolution.y) * 2.0 - 1.0
+  );
   gl_Position = vec4(clip, 0.0, 1.0);
   gl_PointSize = aSize;
   vColor = aColor;
@@ -75,11 +79,8 @@ precision highp float;
 in vec4 vColor;
 out vec4 outColor;
 void main() {
-  vec2 d = gl_PointCoord - vec2(0.5);
-  float r = length(d);
-  if (r > 0.5) discard;
-  float alpha = vColor.a * smoothstep(0.5, 0.22, r);
-  outColor = vec4(vColor.rgb, alpha);
+  // Hard pixel-perfect square node (no antialiased smoothstep halo)
+  outColor = vColor;
 }
 `;
 
@@ -112,8 +113,8 @@ function createTarget(gl: WebGL2RenderingContext, w: number, h: number) {
   const tex = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
@@ -280,12 +281,15 @@ export class ParticleRenderer {
     speedRatio: number,
     isWalking: boolean,
   ): [number, number, number, number] {
+    // Speed-modulated opacity (fast streamlines pop crisply, slow eddies stay subtle)
+    const speedFactor = 0.22 + 0.78 * Math.max(0, Math.min(1, speedRatio));
+
     if (mode === 'mono') {
-      return isWalking ? [0.78, 0.90, 1.0, 0.42] : [0.46, 0.66, 0.85, 0.22];
+      return isWalking ? [0.84, 0.93, 1.0, 0.62 * speedFactor] : [0.56, 0.74, 0.90, 0.30];
     }
 
     if (mode === 'activity') {
-      const alpha = isWalking ? 0.44 : 0.24;
+      const alpha = isWalking ? 0.64 * speedFactor : 0.32;
       if (activity === 0) return [0.50, 0.88, 1.0, alpha]; // Transit / stairs: icy cyan
       if (activity === 1) return [1.0, 0.72, 0.36, alpha]; // Food / benches: warm amber
       return [1.0, 0.42, 0.62, alpha]; // Bar / podium: coral-magenta
@@ -296,7 +300,7 @@ export class ParticleRenderer {
     const r = 1.0 - t * 0.70;
     const g = 0.26 + Math.sin(t * Math.PI) * 0.58 + t * 0.48;
     const b = 0.22 + t * 0.78;
-    return [r, Math.min(1, g), b, isWalking ? 0.46 : 0.26];
+    return [r, Math.min(1, g), b, isWalking ? 0.66 * speedFactor : 0.34];
   }
 
   render(
@@ -339,15 +343,15 @@ export class ParticleRenderer {
       const [r, g, b, a] = this.getAgentColor(opts.colorMode, sim.activity[i], sim.speedRatio[i], isWalking);
 
       if (!isWalking) {
-        // Seated / queued / stopped at bar: crisp non-streaking circular node
+        // Seated / queued / stopped at bar: crisp 2×2 pixel-perfect square node
         const os = staticVerts * 7;
         staticBuf[os] = x;
         staticBuf[os + 1] = y;
         staticBuf[os + 2] = opts.colorMode === 'mono' ? 1.0 : r;
         staticBuf[os + 3] = opts.colorMode === 'mono' ? 0.96 : g;
         staticBuf[os + 4] = opts.colorMode === 'mono' ? 0.86 : b;
-        staticBuf[os + 5] = 0.82;
-        staticBuf[os + 6] = 3.4;
+        staticBuf[os + 5] = 0.85;
+        staticBuf[os + 6] = 2.0;
         staticVerts += 1;
         continue;
       }
@@ -360,7 +364,7 @@ export class ParticleRenderer {
         lineBuf[o0 + 2] = r;
         lineBuf[o0 + 3] = g;
         lineBuf[o0 + 4] = b;
-        lineBuf[o0 + 5] = a * 0.45;
+        lineBuf[o0 + 5] = a * 0.5;
         lineBuf[o0 + 6] = 1.0;
 
         const o1 = (lineVerts + 1) * 7;
@@ -369,7 +373,7 @@ export class ParticleRenderer {
         lineBuf[o1 + 2] = r;
         lineBuf[o1 + 3] = g;
         lineBuf[o1 + 4] = b;
-        lineBuf[o1 + 5] = a * 0.95;
+        lineBuf[o1 + 5] = a;
         lineBuf[o1 + 6] = 1.0;
 
         lineVerts += 2;
@@ -381,8 +385,8 @@ export class ParticleRenderer {
       pointBuf[op + 2] = r;
       pointBuf[op + 3] = g;
       pointBuf[op + 4] = b;
-      pointBuf[op + 5] = a * 0.85;
-      pointBuf[op + 6] = 2.2;
+      pointBuf[op + 5] = a;
+      pointBuf[op + 6] = 1.0;
       pointVerts += 1;
     }
 
@@ -404,6 +408,7 @@ export class ParticleRenderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     gl.useProgram(this.particleProg);
     gl.uniform2f(gl.getUniformLocation(this.particleProg, 'uWorldSize'), worldW, worldH);
+    gl.uniform2f(gl.getUniformLocation(this.particleProg, 'uResolution'), this.width, this.height);
     gl.uniform1f(gl.getUniformLocation(this.particleProg, 'uRotated'), opts.rotated90 ? 1.0 : 0.0);
 
     if (lineVerts > 0) {
@@ -439,6 +444,7 @@ export class ParticleRenderer {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(this.nodeProg);
       gl.uniform2f(gl.getUniformLocation(this.nodeProg, 'uWorldSize'), worldW, worldH);
+      gl.uniform2f(gl.getUniformLocation(this.nodeProg, 'uResolution'), this.width, this.height);
       gl.uniform1f(gl.getUniformLocation(this.nodeProg, 'uRotated'), opts.rotated90 ? 1.0 : 0.0);
       gl.bindVertexArray(this.staticVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.staticVbo);
@@ -470,7 +476,7 @@ export class ParticleRenderer {
       const sy = (opts.rotated90 ? nx : ny) * this.height;
       const [r, g, b, a] = this.getAgentColor(opts.colorMode, sim.activity[i], sim.speedRatio[i], sim.state[i] === 1);
       ctx.fillStyle = `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
-      ctx.fillRect(sx, sy, 2, 2);
+      ctx.fillRect(Math.floor(sx), Math.floor(sy), 1, 1);
     }
     ctx.globalCompositeOperation = 'source-over';
   }
