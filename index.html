@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ESCALADEXPO // TENTE RDC (01)</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <div class="stage-wrap">
+        <div class="canvas-frame" id="canvasFrame">
+          <canvas id="compositeCanvas"></canvas>
+          <div class="edit-hint" id="editHint" hidden>
+            ÉDITION — Cliquer un bloc de bancs pour l'activer / désactiver
+          </div>
+          <div class="export-badge" id="exportBadge" hidden>
+            <span class="rec-dot"></span>
+            <span id="exportStatus">ENREGISTREMENT...</span>
+          </div>
+        </div>
+      </div>
+
+      <aside class="panel" id="controlPanel">
+        <header class="panel-box">
+          <div class="box-title">ESCALADEXPO // RDC 01</div>
+          <div class="box-body meta-lines">
+            <div><span>Site</span><span>Bastions, Genève</span></div>
+            <div><span>Emprise</span><span>54 × 48 m · 1px CAD</span></div>
+            <div><span>Période</span><span>VEN–DIM · 08h–24h</span></div>
+          </div>
+        </header>
+
+        <section class="panel-box">
+          <div class="box-title">CHRONOLOGIE (48H)</div>
+          <div class="box-body">
+            <div class="row-inline">
+              <button id="btnPlay" class="btn active" title="Lecture / Pause (Espace)">PAUSE</button>
+              <button id="btnReset" class="btn">RESET</button>
+            </div>
+
+            <div class="sub-label">DURÉE CYCLE 3 JOURS</div>
+            <div class="seg-group" id="speedGroup">
+              <button class="btn" data-speed="180" title="Inspection lente">×180</button>
+              <button class="btn" data-speed="2880" title="48h en 60s">60s</button>
+              <button class="btn" data-speed="5760" title="48h en 30s">30s</button>
+              <button class="btn active" data-speed="8640" title="48h en 20s">20s</button>
+              <button class="btn" data-speed="17280" title="48h en 10s">10s</button>
+            </div>
+
+            <div class="seg-group day-jumps">
+              <button class="btn" data-jump="0">VEN 08h</button>
+              <button class="btn" data-jump="540">VEN 17h</button>
+              <button class="btn" data-jump="1200">SAM 12h</button>
+              <button class="btn" data-jump="1680">SAM 20h</button>
+              <button class="btn" data-jump="2160">DIM 12h</button>
+            </div>
+
+            <div class="scrub-wrap">
+              <input
+                type="range"
+                id="timeSlider"
+                min="0"
+                max="2879"
+                step="1"
+                value="1200"
+                aria-label="Frise temporelle sur 3 jours"
+              />
+              <div class="scrub-ticks">
+                <span>VEN</span>
+                <span>SAM</span>
+                <span>DIM</span>
+                <span>24h</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-box">
+          <div class="box-title">AMÉNAGEMENT</div>
+          <div class="box-body">
+            <div class="preset-grid" id="layoutPresets">
+              <button class="btn active" data-layout="reference">A · PLAN 2025</button>
+              <button class="btn" data-layout="wide-aisle">B · ALLÉE +</button>
+              <button class="btn" data-layout="horizontal">C · TRANSVERSAL</button>
+              <button class="btn" data-layout="open-bar">D · PARVIS BAR</button>
+            </div>
+            <label class="toggle-row">
+              <input type="checkbox" id="toggleEditMode" />
+              <span>Édition directe (cliquer les bancs)</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel-box">
+          <div class="box-title">COMPORTEMENT AGENTS</div>
+          <div class="box-body">
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Attente stands</span>
+                <span class="val-box" id="valStandWait">3.2 s</span>
+              </div>
+              <input type="range" id="sliderStandWait" min="0.5" max="10.0" step="0.1" value="3.2" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Temps assis (bancs)</span>
+                <span class="val-box" id="valSeatDur">5.5 s</span>
+              </div>
+              <input type="range" id="sliderSeatDur" min="1.0" max="15.0" step="0.5" value="5.5" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Boids / Helbing</span>
+                <span class="val-box" id="valFlock">0.80</span>
+              </div>
+              <input type="range" id="sliderFlock" min="0.0" max="1.5" step="0.05" value="0.80" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Amplification</span>
+                <span class="val-box" id="valExag">1.35×</span>
+              </div>
+              <input type="range" id="sliderExag" min="0.6" max="2.5" step="0.05" value="1.35" />
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-box">
+          <div class="box-title">DISPLAY & HEATMAP</div>
+          <div class="box-body">
+            <div class="sub-label">LAYER HEATMAP</div>
+            <div class="seg-group" id="heatmapMetricGroup">
+              <button class="btn" data-hm="off">OFF</button>
+              <button class="btn active" data-hm="density">DENSITÉ</button>
+              <button class="btn" data-hm="pressure">COLLISIONS</button>
+            </div>
+
+            <div class="sub-label">PALETTE</div>
+            <div class="seg-group" id="heatmapPaletteGroup">
+              <button class="btn active" data-pal="cet-i3">CET-I3</button>
+              <button class="btn" data-pal="cet-l8">CET-L8</button>
+              <button class="btn" data-pal="turbo">TURBO</button>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Opacité heatmap</span>
+                <span class="val-box" id="valHmOpacity">0.55</span>
+              </div>
+              <input type="range" id="sliderHmOpacity" min="0.15" max="0.90" step="0.05" value="0.55" />
+            </div>
+
+            <div class="sub-label">PARTICULES</div>
+            <div class="seg-group" id="colorModeGroup">
+              <button class="btn active" data-color="mono">MONO</button>
+              <button class="btn" data-color="activity">ACTIVITÉ</button>
+              <button class="btn" data-color="congestion">VITESSE</button>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Traînée</span>
+                <span class="val-box" id="valTrail">0.960</span>
+              </div>
+              <input type="range" id="sliderTrail" min="0.86" max="0.992" step="0.002" value="0.960" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>Intensité</span>
+                <span class="val-box" id="valGlow">1.15</span>
+              </div>
+              <input type="range" id="sliderGlow" min="0.5" max="2.2" step="0.05" value="1.15" />
+            </div>
+
+            <label class="toggle-row">
+              <input type="checkbox" id="toggleFlowVectors" />
+              <span>Champ de vecteurs</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel-box">
+          <div class="box-title">CADRE & EXPORT</div>
+          <div class="box-body">
+            <div class="seg-group" id="aspectGroup">
+              <button class="btn active" data-aspect="9:16">9:16</button>
+              <button class="btn" data-aspect="16:9">16:9</button>
+              <button class="btn" id="btnRotate">ROT 90°</button>
+            </div>
+
+            <div class="export-actions">
+              <button id="btnRecordReel" class="btn">REC WEBM 20s (48H)</button>
+              <button id="btnSnapPng" class="btn">PNG HD</button>
+              <button id="btnExportSeq" class="btn">SÉQUENCE PNG (360f)</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-box">
+          <div class="box-title">TÉLÉMÉTRIE</div>
+          <div class="box-body meta-lines">
+            <div><span>Densité max</span><span id="mMaxDensity">0.0 p/m²</span></div>
+            <div><span>Pression max</span><span id="mPeakPressure">0.00 P</span></div>
+            <div><span>Fluidité</span><span id="mFluidity">100%</span></div>
+            <div><span>Agents / FPS</span><span><span id="mAgents">0</span> · <span id="mFps">60</span></span></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
